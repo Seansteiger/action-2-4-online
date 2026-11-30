@@ -22,8 +22,19 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+interface WireMessage {
+  e?: string;
+  d?: unknown;
+}
+
 export class SocketClient {
   private socket: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
+  private ws: WebSocket | null = null;
+  private wsPlayerId: string | null = null;
+  private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private wsReconnectAttempts = 0;
+  private wsManuallyDisconnected = false;
+  private wsPendingQueue: string[] = [];
   private connected = false;
 
   private roomStateListeners = new Set<(state: RoomState) => void>();
@@ -37,7 +48,17 @@ export class SocketClient {
   private serverClockOffset = 0;
   private hasClockOffset = false;
 
+  private getNativeWsUrl(): string {
+    return (import.meta.env.VITE_WS_URL as string | undefined)?.trim() || '';
+  }
+
   connect(): void {
+    const wsUrl = this.getNativeWsUrl();
+    if (wsUrl) {
+      this.connectNativeWs(wsUrl);
+      return;
+    }
+
     if (this.socket) {
       if (!this.socket.connected) {
         this.socket.connect();
@@ -65,23 +86,15 @@ export class SocketClient {
     });
 
     socket.on(SOCKET_EVENTS.ROOM_STATE, (state) => {
-      this.lastRoomState = state;
-      for (const cb of this.roomStateListeners) {
-        cb(state);
-      }
+      this.handleRoomState(state);
     });
 
     socket.on(SOCKET_EVENTS.GAME_SNAPSHOT, (snapshot) => {
-      this.pushSnapshot(snapshot);
-      for (const cb of this.snapshotListeners) {
-        cb(snapshot);
-      }
+      this.handleSnapshot(snapshot);
     });
 
     socket.on(SOCKET_EVENTS.ROOM_ERROR, ({ message }) => {
-      for (const cb of this.errorListeners) {
-        cb(message);
-      }
+      this.handleError(message);
     });
 
     this.socket = socket;
@@ -89,6 +102,11 @@ export class SocketClient {
   }
 
   disconnect(): void {
+    if (this.getNativeWsUrl() || this.ws) {
+      this.disconnectNativeWs();
+      return;
+    }
+
     if (!this.socket) {
       return;
     }
@@ -101,6 +119,9 @@ export class SocketClient {
   }
 
   getSocketId(): string | null {
+    if (this.getNativeWsUrl() || this.ws) {
+      return this.wsPlayerId;
+    }
     return this.socket?.id ?? null;
   }
 
@@ -124,21 +145,17 @@ export class SocketClient {
   }
 
   createRoom(name: string): void {
-    if (!this.socket) {
-      this.connect();
-    }
-    this.socket?.emit(SOCKET_EVENTS.ROOM_CREATE, { name });
+    this.ensureConnected();
+    this.emitEvent(SOCKET_EVENTS.ROOM_CREATE, { name });
   }
 
   joinRoom(code: string, name: string): void {
-    if (!this.socket) {
-      this.connect();
-    }
-    this.socket?.emit(SOCKET_EVENTS.ROOM_JOIN, { code, name });
+    this.ensureConnected();
+    this.emitEvent(SOCKET_EVENTS.ROOM_JOIN, { code, name });
   }
 
   leaveRoom(): void {
-    this.socket?.emit(SOCKET_EVENTS.ROOM_LEAVE);
+    this.emitEvent(SOCKET_EVENTS.ROOM_LEAVE);
     this.lastRoomState = null;
     this.clearSnapshots();
     for (const cb of this.roomLeaveListeners) {
@@ -147,34 +164,211 @@ export class SocketClient {
   }
 
   selectMode(mode: GameModeId): void {
-    this.socket?.emit(SOCKET_EVENTS.ROOM_SELECT_MODE, { mode });
+    this.emitEvent(SOCKET_EVENTS.ROOM_SELECT_MODE, { mode });
   }
 
   updateSettings(settings: Partial<RoomSettings>): void {
-    this.socket?.emit(SOCKET_EVENTS.ROOM_UPDATE_SETTINGS, settings);
+    this.emitEvent(SOCKET_EVENTS.ROOM_UPDATE_SETTINGS, settings);
   }
 
   toggleReady(): void {
-    this.socket?.emit(SOCKET_EVENTS.ROOM_TOGGLE_READY);
+    this.emitEvent(SOCKET_EVENTS.ROOM_TOGGLE_READY);
   }
 
   addBot(): void {
-    this.socket?.emit(SOCKET_EVENTS.ROOM_ADD_BOT);
+    this.emitEvent(SOCKET_EVENTS.ROOM_ADD_BOT);
   }
 
   startGame(): void {
-    this.socket?.emit(SOCKET_EVENTS.ROOM_START);
+    this.emitEvent(SOCKET_EVENTS.ROOM_START);
   }
 
   rematch(): void {
-    this.socket?.emit(SOCKET_EVENTS.ROOM_REMATCH);
+    this.emitEvent(SOCKET_EVENTS.ROOM_REMATCH);
   }
 
   sendInput(input: PlayerInput): void {
+    if (this.getNativeWsUrl() || this.ws) {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.connected) {
+        return;
+      }
+      this.ws.send(JSON.stringify({ e: SOCKET_EVENTS.PLAYER_INPUT, d: input }));
+      return;
+    }
+
     if (!this.socket?.connected) {
       return;
     }
     this.socket.emit(SOCKET_EVENTS.PLAYER_INPUT, input);
+  }
+
+  private ensureConnected(): void {
+    if (this.getNativeWsUrl()) {
+      if (!this.ws || (this.ws.readyState !== WebSocket.OPEN && this.ws.readyState !== WebSocket.CONNECTING)) {
+        this.connect();
+      }
+      return;
+    }
+    if (!this.socket) {
+      this.connect();
+    }
+  }
+
+  private emitEvent<E extends keyof ClientToServerEvents>(
+    event: E,
+    ...args: Parameters<ClientToServerEvents[E]>
+  ): void {
+    const payload = args[0];
+    if (this.getNativeWsUrl() || this.ws) {
+      const encoded = JSON.stringify({ e: event, d: payload });
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(encoded);
+      } else {
+        this.wsPendingQueue.push(encoded);
+      }
+      return;
+    }
+
+    this.socket?.emit(event, ...args);
+  }
+
+  private connectNativeWs(wsUrl: string): void {
+    this.wsManuallyDisconnected = false;
+    if (this.wsReconnectTimer !== null) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = null;
+    }
+
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+
+    const ws = new WebSocket(wsUrl);
+
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.wsReconnectAttempts = 0;
+      if (this.wsPendingQueue.length > 0) {
+        const queued = this.wsPendingQueue.splice(0);
+        for (const msg of queued) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(msg);
+          }
+        }
+      }
+    };
+
+    ws.onmessage = (event) => {
+      if (this.ws !== ws || typeof event.data !== 'string') return;
+      let msg: WireMessage;
+      try {
+        msg = JSON.parse(event.data) as WireMessage;
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg.e !== 'string') return;
+
+      switch (msg.e) {
+        case 'hello': {
+          const payload = msg.d as { id?: string } | undefined;
+          this.wsPlayerId = typeof payload?.id === 'string' ? payload.id : null;
+          this.setConnected(true);
+          break;
+        }
+        case SOCKET_EVENTS.ROOM_STATE:
+          this.handleRoomState(msg.d as RoomState);
+          break;
+        case SOCKET_EVENTS.GAME_SNAPSHOT:
+          this.handleSnapshot(msg.d as GameSnapshot);
+          break;
+        case SOCKET_EVENTS.ROOM_ERROR: {
+          const payload = msg.d as { message?: string } | undefined;
+          this.handleError(payload?.message ?? 'Unknown server error.');
+          break;
+        }
+        default:
+          break;
+      }
+    };
+
+    ws.onerror = () => {
+      // Browser fires close immediately after error; reconnect is scheduled in onclose.
+    };
+
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.wsPlayerId = null;
+      this.setConnected(false);
+      if (!this.wsManuallyDisconnected) {
+        this.scheduleNativeWsReconnect();
+      }
+    };
+
+    this.ws = ws;
+  }
+
+  private scheduleNativeWsReconnect(): void {
+    if (this.wsManuallyDisconnected || this.wsReconnectTimer !== null) {
+      return;
+    }
+    const delayMs = Math.min(5000, Math.round(500 * Math.pow(1.5, this.wsReconnectAttempts)));
+    this.wsReconnectAttempts += 1;
+    this.wsReconnectTimer = setTimeout(() => {
+      this.wsReconnectTimer = null;
+      if (!this.wsManuallyDisconnected) {
+        this.connect();
+      }
+    }, delayMs);
+  }
+
+  private disconnectNativeWs(): void {
+    this.wsManuallyDisconnected = true;
+    if (this.wsReconnectTimer !== null) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = null;
+    }
+    this.wsPendingQueue.length = 0;
+
+    if (this.ws) {
+      const ws = this.ws;
+      this.ws = null;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close(1000, 'Client disconnect');
+      }
+    }
+
+    this.wsPlayerId = null;
+    this.lastRoomState = null;
+    this.setConnected(false);
+    this.clearSnapshots();
+  }
+
+  private handleRoomState(state: RoomState): void {
+    this.lastRoomState = state;
+    for (const cb of this.roomStateListeners) {
+      cb(state);
+    }
+  }
+
+  private handleSnapshot(snapshot: GameSnapshot): void {
+    this.pushSnapshot(snapshot);
+    for (const cb of this.snapshotListeners) {
+      cb(snapshot);
+    }
+  }
+
+  private handleError(message: string): void {
+    for (const cb of this.errorListeners) {
+      cb(message);
+    }
   }
 
   onRoomState(cb: (state: RoomState) => void): () => void {

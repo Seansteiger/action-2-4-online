@@ -1,0 +1,237 @@
+import { DurableObject } from 'cloudflare:workers';
+import {
+  SOCKET_EVENTS,
+  type GameModeId,
+  type PlayerInput,
+  type RoomSettings,
+} from '@action24/shared';
+import { RoomManager } from '../../server/src/RoomManager.js';
+
+export interface Env {
+  GAME_SERVER: DurableObjectNamespace<GameServerDO>;
+}
+
+interface ConnectedClient {
+  ws: WebSocket;
+  rooms: Set<string>;
+}
+
+interface WireMessage {
+  e?: string;
+  d?: unknown;
+}
+
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
+
+const WS_READY_STATE_OPEN = 1;
+
+export class GameServerDO extends DurableObject<Env> {
+  private readonly clients = new Map<string, ConnectedClient>();
+  private readonly roomManager: RoomManager;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+
+    const ioAdapter = {
+      to: (target: string) => ({
+        emit: (event: string, payload?: unknown) => {
+          const encoded = JSON.stringify({ e: event, d: payload });
+          for (const [clientId, client] of this.clients) {
+            if (clientId === target || client.rooms.has(target)) {
+              this.safeSend(client.ws, encoded);
+            }
+          }
+        },
+      }),
+      sockets: {
+        sockets: {
+          get: (id: string) => {
+            const client = this.clients.get(id);
+            if (!client) return undefined;
+            return {
+              id,
+              join: (roomCode: string) => {
+                client.rooms.add(roomCode);
+              },
+              leave: (roomCode: string) => {
+                client.rooms.delete(roomCode);
+              },
+              emit: (event: string, payload?: unknown) => {
+                this.safeSend(client.ws, JSON.stringify({ e: event, d: payload }));
+              },
+            };
+          },
+        },
+      },
+    };
+
+    this.roomManager = new RoomManager(ioAdapter as never);
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    if (url.pathname === '/health') {
+      return Response.json(
+        {
+          ok: true,
+          rooms: this.roomManager.getRoomCount(),
+        },
+        { headers: CORS_HEADERS }
+      );
+    }
+
+    if (url.pathname === '/ws') {
+      const upgradeHeader = request.headers.get('Upgrade');
+      if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
+        return new Response('Expected Upgrade: websocket', {
+          status: 426,
+          headers: CORS_HEADERS,
+        });
+      }
+
+      const pair = new WebSocketPair();
+      const client = pair[0];
+      const server = pair[1];
+
+      server.accept();
+
+      const socketId = crypto.randomUUID();
+      this.clients.set(socketId, {
+        ws: server,
+        rooms: new Set([socketId]),
+      });
+
+      this.safeSend(server, JSON.stringify({ e: 'hello', d: { id: socketId } }));
+
+      let cleanedUp = false;
+      const cleanup = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        this.clients.delete(socketId);
+        this.roomManager.handleDisconnect(socketId);
+      };
+
+      server.addEventListener('message', (event: MessageEvent) => {
+        this.handleMessage(socketId, event.data);
+      });
+
+      server.addEventListener('close', cleanup);
+      server.addEventListener('error', cleanup);
+
+      return new Response(null, {
+        status: 101,
+        webSocket: client,
+      });
+    }
+
+    return Response.json({ ok: false, error: 'Not found' }, { status: 404, headers: CORS_HEADERS });
+  }
+
+  private safeSend(ws: WebSocket, payload: string): void {
+    try {
+      if (ws.readyState === WS_READY_STATE_OPEN) {
+        ws.send(payload);
+      }
+    } catch {
+      // Socket may be closing or already closed; cleanup is handled by close/error events.
+    }
+  }
+
+  private handleMessage(socketId: string, rawData: string | ArrayBuffer): void {
+    if (typeof rawData !== 'string') return;
+
+    let msg: WireMessage;
+    try {
+      msg = JSON.parse(rawData) as WireMessage;
+    } catch {
+      return;
+    }
+
+    if (!msg || typeof msg.e !== 'string') return;
+    const payload = msg.d as Record<string, unknown> | undefined;
+
+    switch (msg.e) {
+      case SOCKET_EVENTS.ROOM_CREATE: {
+        const name = typeof payload?.name === 'string' ? payload.name : '';
+        this.roomManager.createRoom(socketId, name);
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_JOIN: {
+        const code = typeof payload?.code === 'string' ? payload.code : '';
+        const name = typeof payload?.name === 'string' ? payload.name : '';
+        this.roomManager.joinRoom(socketId, code, name);
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_LEAVE: {
+        this.roomManager.leaveRoom(socketId);
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_SELECT_MODE: {
+        const mode = payload?.mode as GameModeId | undefined;
+        if (mode) {
+          this.roomManager.selectMode(socketId, mode);
+        }
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_UPDATE_SETTINGS: {
+        if (payload && typeof payload === 'object') {
+          this.roomManager.updateSettings(socketId, payload as Partial<RoomSettings>);
+        }
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_TOGGLE_READY: {
+        this.roomManager.toggleReady(socketId);
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_ADD_BOT: {
+        this.roomManager.addBot(socketId);
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_START: {
+        this.roomManager.startGame(socketId);
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_REMATCH: {
+        this.roomManager.rematch(socketId);
+        break;
+      }
+      case SOCKET_EVENTS.PLAYER_INPUT: {
+        if (payload && typeof payload === 'object') {
+          this.roomManager.applyInput(socketId, payload as unknown as PlayerInput);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    const url = new URL(request.url);
+    if (url.pathname === '/ws' || url.pathname === '/health') {
+      const id = env.GAME_SERVER.idFromName('global-v1');
+      const stub = env.GAME_SERVER.get(id);
+      return stub.fetch(request);
+    }
+
+    return Response.json(
+      { ok: false, error: 'Not found' },
+      { status: 404, headers: CORS_HEADERS }
+    );
+  },
+};
