@@ -1,0 +1,19 @@
+{
+  "name": "action-2-4-online",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n SERVER,CLIENT -c cyan,magenta \"npm --workspace=server run dev\" \"npm --workspace=client run dev\"",
+    "typecheck": "npm --workspace=shared run typecheck && npm --workspace=server run typecheck && npm --workspace=client run typecheck",
+    "build": "npm --workspace=shared run build && npm --workspace=server run build && npm --workspace=client run build"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3"
+  }
+}

@@ -1,0 +1,1019 @@
+import Matter from 'matter-js';
+import {
+  ARENA_HEIGHT,
+  ARENA_WIDTH,
+  buildTaperedCapsuleVertices,
+  DEFAULT_ROOM_SETTINGS,
+  polygonCentroid,
+  TANK_CONFIG,
+  TANK_MAPS,
+  TEAM_COLORS,
+  type EntityState,
+  type GameEvent,
+  type GameSnapshot,
+  type PlayerInfo,
+  type PlayerInput,
+  type RoomPhase,
+  type RoomSettings,
+  type TankMapDef,
+  type Vec2,
+} from '@action24/shared';
+import type { IGameMode } from './IGameMode.js';
+
+type WallCollider =
+  | {
+      id: string;
+      kind: 'aabb';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      minX: number;
+      minY: number;
+      maxX: number;
+      maxY: number;
+      variant: string;
+    }
+  | {
+      id: string;
+      kind: 'circle';
+      x: number;
+      y: number;
+      radius: number;
+      variant: string;
+    }
+  | {
+      id: string;
+      kind: 'poly';
+      x: number;
+      y: number;
+      points: Vec2[];
+      shape: 'poly' | 'capsule';
+      ax?: number;
+      ay?: number;
+      bx?: number;
+      by?: number;
+      rA?: number;
+      rB?: number;
+      variant: string;
+    };
+
+interface TankState {
+  player: PlayerInfo;
+  body: Matter.Body;
+  bodyInWorld: boolean;
+  color: string;
+  angle: number;
+  alive: boolean;
+  reloadRemainingMs: number;
+  knockbackVx: number;
+  knockbackVy: number;
+  knockbackSpinRemaining: number;
+  score: number;
+  input: PlayerInput;
+}
+
+export interface BulletSimState {
+  id: string;
+  ownerId: string;
+  color: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  speed: number;
+  bounces: number;
+  maxBounces: number;
+  ageMs: number;
+  maxAgeMs: number;
+  trail: Vec2[];
+}
+
+const BULLET_SUBSTEPS = 4;
+const MAX_TRAIL_VERTICES = 10;
+const SELF_HIT_GRACE_MS = 180;
+const ROUND_CHECK_GRACE_MS = 220;
+
+function normalizeAngle(angle: number): number {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function clampInput(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(-1, Math.min(1, value));
+}
+
+function isPointInsideConvexPolygon(px: number, py: number, pts: ReadonlyArray<Vec2>): boolean {
+  let sign = 0;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+    if (Math.abs(cross) < 1e-6) continue;
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (sign !== s) return false;
+  }
+  return sign !== 0;
+}
+
+interface CollisionHit {
+  cx: number;
+  cy: number;
+  nx: number;
+  ny: number;
+}
+
+function testCircleVsWall(
+  bx: number,
+  by: number,
+  r: number,
+  wall: WallCollider
+): CollisionHit | null {
+  if (wall.kind === 'aabb') {
+    let cx = Math.max(wall.minX, Math.min(wall.maxX, bx));
+    let cy = Math.max(wall.minY, Math.min(wall.maxY, by));
+    const dx = bx - cx;
+    const dy = by - cy;
+    const distSq = dx * dx + dy * dy;
+
+    if (distSq >= r * r) return null;
+
+    if (distSq > 1e-8) {
+      const dist = Math.sqrt(distSq);
+      return { cx, cy, nx: dx / dist, ny: dy / dist };
+    }
+
+    const penLeft = bx - wall.minX;
+    const penRight = wall.maxX - bx;
+    const penTop = by - wall.minY;
+    const penBottom = wall.maxY - by;
+    const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+    if (minPen === penLeft) return { cx: wall.minX, cy: by, nx: -1, ny: 0 };
+    if (minPen === penRight) return { cx: wall.maxX, cy: by, nx: 1, ny: 0 };
+    if (minPen === penTop) return { cx: bx, cy: wall.minY, nx: 0, ny: -1 };
+    return { cx: bx, cy: wall.maxY, nx: 0, ny: 1 };
+  }
+
+  if (wall.kind === 'circle') {
+    const dx = bx - wall.x;
+    const dy = by - wall.y;
+    const distSq = dx * dx + dy * dy;
+    const hitR = wall.radius + r;
+    if (distSq >= hitR * hitR) return null;
+
+    const dist = Math.sqrt(distSq);
+    const nx = dist > 1e-6 ? dx / dist : 1;
+    const ny = dist > 1e-6 ? dy / dist : 0;
+    return {
+      cx: wall.x + nx * wall.radius,
+      cy: wall.y + ny * wall.radius,
+      nx,
+      ny,
+    };
+  }
+
+  // Convex polygon (covers irregular rock cliffs, beveled monoliths, and tapered capsules)
+  const pts = wall.points;
+  const n = pts.length;
+  let bestDistSq = Infinity;
+  let bestCx = bx;
+  let bestCy = by;
+  let bestEdgeNx = 0;
+  let bestEdgeNy = -1;
+
+  // Determine polygon winding so edge outward normal always points away from centroid
+  const center = polygonCentroid(pts);
+
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const lenSq = ex * ex + ey * ey || 1;
+    const t = Math.max(0, Math.min(1, ((bx - a.x) * ex + (by - a.y) * ey) / lenSq));
+    const qx = a.x + ex * t;
+    const qy = a.y + ey * t;
+    const dx = bx - qx;
+    const dy = by - qy;
+    const dSq = dx * dx + dy * dy;
+
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestCx = qx;
+      bestCy = qy;
+
+      const edgeLen = Math.sqrt(lenSq);
+      let enx = -ey / edgeLen;
+      let eny = ex / edgeLen;
+      // Ensure outward normal points away from polygon interior centroid
+      if (enx * (qx - center.x) + eny * (qy - center.y) < 0) {
+        enx = -enx;
+        eny = -eny;
+      }
+      bestEdgeNx = enx;
+      bestEdgeNy = eny;
+    }
+  }
+
+  const inside = isPointInsideConvexPolygon(bx, by, pts);
+  if (!inside && bestDistSq >= r * r) {
+    return null;
+  }
+
+  if (!inside && bestDistSq > 1e-8) {
+    const dist = Math.sqrt(bestDistSq);
+    return {
+      cx: bestCx,
+      cy: bestCy,
+      nx: (bx - bestCx) / dist,
+      ny: (by - bestCy) / dist,
+    };
+  }
+
+  return {
+    cx: bestCx,
+    cy: bestCy,
+    nx: bestEdgeNx,
+    ny: bestEdgeNy,
+  };
+}
+
+export class TankMode implements IGameMode {
+  private engine!: Matter.Engine;
+  private mapDef: TankMapDef = TANK_MAPS.rocks;
+  private teamMode = false;
+  private winScore: number = TANK_CONFIG.defaultWinScore;
+  private reloadDurationMs: number = TANK_CONFIG.reloadDurationMs;
+  private teamScores: [number, number] = [0, 0];
+  private roundBanner: string | undefined;
+  private roundPauseTimerMs = 0;
+  private pendingRoundCheckMs: number | null = null;
+
+  private walls: WallCollider[] = [];
+  private wallBodies: Matter.Body[] = [];
+  private tanks = new Map<string, TankState>();
+  private bullets: BulletSimState[] = [];
+  private bulletSeq = 0;
+  private stepEvents: GameEvent[] = [];
+  private lastEvents: GameEvent[] = [];
+  private winnerText: string | undefined;
+
+  init(players: PlayerInfo[], settings: RoomSettings = DEFAULT_ROOM_SETTINGS): void {
+    this.destroy();
+
+    const resolved: RoomSettings = { ...DEFAULT_ROOM_SETTINGS, ...settings };
+    this.mapDef = TANK_MAPS[resolved.tankMap] ?? TANK_MAPS.rocks;
+    this.teamMode = Boolean(resolved.tankTeamMode);
+    this.winScore = Math.max(1, resolved.tankWinScore ?? TANK_CONFIG.defaultWinScore);
+    this.reloadDurationMs = Math.max(250, resolved.tankReloadMs ?? TANK_CONFIG.reloadDurationMs);
+
+    this.engine = Matter.Engine.create();
+    this.engine.gravity.x = 0;
+    this.engine.gravity.y = 0;
+
+    this.walls = [];
+    this.wallBodies = [];
+    this.tanks.clear();
+    this.bullets = [];
+    this.bulletSeq = 0;
+    this.teamScores = [0, 0];
+    this.roundBanner = undefined;
+    this.roundPauseTimerMs = 0;
+    this.pendingRoundCheckMs = null;
+    this.stepEvents = [];
+    this.lastEvents = [];
+    this.winnerText = undefined;
+
+    this.buildArenaWalls();
+    this.spawnTanks(players);
+  }
+
+  private addBoundaryWall(
+    id: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number
+  ): void {
+    const body = Matter.Bodies.rectangle(x, y, width, height, {
+      isStatic: true,
+      friction: 0,
+      frictionStatic: 0,
+      restitution: 0,
+      label: 'wall',
+    });
+    Matter.Composite.add(this.engine.world, body);
+    this.wallBodies.push(body);
+    this.walls.push({
+      id,
+      kind: 'aabb',
+      x,
+      y,
+      width,
+      height,
+      minX: x - width / 2,
+      minY: y - height / 2,
+      maxX: x + width / 2,
+      maxY: y + height / 2,
+      variant: 'border',
+    });
+  }
+
+  private addConvexPolyBody(pts: ReadonlyArray<Vec2>): void {
+    const centroid = polygonCentroid(pts);
+    const localVerts = pts.map((p) => ({ x: p.x, y: p.y }));
+    const body = Matter.Bodies.fromVertices(
+      centroid.x,
+      centroid.y,
+      [localVerts],
+      {
+        isStatic: true,
+        friction: 0,
+        frictionStatic: 0,
+        restitution: 0,
+        label: 'wall',
+      },
+      false,
+      0,
+      0,
+      0
+    );
+    // Align body centroid exactly with the polygon's Matter vertex center
+    const boundsCenter = {
+      x: (body.bounds.min.x + body.bounds.max.x) / 2,
+      y: (body.bounds.min.y + body.bounds.max.y) / 2,
+    };
+    const origMinX = Math.min(...pts.map((p) => p.x));
+    const origMaxX = Math.max(...pts.map((p) => p.x));
+    const origMinY = Math.min(...pts.map((p) => p.y));
+    const origMaxY = Math.max(...pts.map((p) => p.y));
+    const origMidX = (origMinX + origMaxX) / 2;
+    const origMidY = (origMinY + origMaxY) / 2;
+
+    Matter.Body.translate(body, {
+      x: origMidX - boundsCenter.x,
+      y: origMidY - boundsCenter.y,
+    });
+    Matter.Composite.add(this.engine.world, body);
+    this.wallBodies.push(body);
+  }
+
+  private buildArenaWalls(): void {
+    const t = 24;
+    const halfT = t / 2;
+
+    this.addBoundaryWall('wall_top', ARENA_WIDTH / 2, halfT, ARENA_WIDTH, t);
+    this.addBoundaryWall('wall_bottom', ARENA_WIDTH / 2, ARENA_HEIGHT - halfT, ARENA_WIDTH, t);
+    this.addBoundaryWall('wall_left', halfT, ARENA_HEIGHT / 2, t, ARENA_HEIGHT - t * 2);
+    this.addBoundaryWall('wall_right', ARENA_WIDTH - halfT, ARENA_HEIGHT / 2, t, ARENA_HEIGHT - t * 2);
+
+    for (const obs of this.mapDef.obstacles) {
+      if (obs.kind === 'circle') {
+        const body = Matter.Bodies.circle(obs.x, obs.y, obs.radius, {
+          isStatic: true,
+          friction: 0,
+          frictionStatic: 0,
+          restitution: 0,
+          label: 'wall',
+        });
+        Matter.Composite.add(this.engine.world, body);
+        this.wallBodies.push(body);
+        this.walls.push({
+          id: obs.id,
+          kind: 'circle',
+          x: obs.x,
+          y: obs.y,
+          radius: obs.radius,
+          variant: obs.style,
+        });
+      } else if (obs.kind === 'capsule') {
+        const pts = buildTaperedCapsuleVertices(
+          obs.ax,
+          obs.ay,
+          obs.rA,
+          obs.bx,
+          obs.by,
+          obs.rB,
+          10
+        );
+        const c = polygonCentroid(pts);
+        this.addConvexPolyBody(pts);
+        this.walls.push({
+          id: obs.id,
+          kind: 'poly',
+          x: c.x,
+          y: c.y,
+          points: pts,
+          shape: 'capsule',
+          ax: obs.ax,
+          ay: obs.ay,
+          bx: obs.bx,
+          by: obs.by,
+          rA: obs.rA,
+          rB: obs.rB,
+          variant: obs.style,
+        });
+      } else {
+        const pts = obs.points.map((p) => ({ x: p.x, y: p.y }));
+        const c = polygonCentroid(pts);
+        this.addConvexPolyBody(pts);
+        this.walls.push({
+          id: obs.id,
+          kind: 'poly',
+          x: c.x,
+          y: c.y,
+          points: pts,
+          shape: 'poly',
+          variant: obs.style,
+        });
+      }
+    }
+  }
+
+  private spawnTanks(players: PlayerInfo[]): void {
+    const spawns = this.mapDef.spawns;
+    for (const player of players) {
+      const spawn = spawns[player.slot % spawns.length];
+      const color = this.teamMode ? TEAM_COLORS[player.team] : player.color;
+
+      const body = Matter.Bodies.circle(spawn.x, spawn.y, TANK_CONFIG.radius, {
+        friction: 0,
+        frictionStatic: 0,
+        frictionAir: 0.15,
+        restitution: 0.05,
+        inertia: Infinity,
+        label: 'tank',
+      });
+      Matter.Body.setAngle(body, spawn.angle);
+      Matter.Composite.add(this.engine.world, body);
+
+      this.tanks.set(player.id, {
+        player,
+        body,
+        bodyInWorld: true,
+        color,
+        angle: spawn.angle,
+        alive: true,
+        reloadRemainingMs: 0,
+        knockbackVx: 0,
+        knockbackVy: 0,
+        knockbackSpinRemaining: 0,
+        score: 0,
+        input: { seq: 0, moveX: 0, moveY: 0, action: false },
+      });
+    }
+  }
+
+  private resetRound(): void {
+    this.bullets = [];
+    this.roundBanner = undefined;
+    this.pendingRoundCheckMs = null;
+
+    const spawns = this.mapDef.spawns;
+    for (const tank of this.tanks.values()) {
+      const spawn = spawns[tank.player.slot % spawns.length];
+      tank.alive = true;
+      tank.reloadRemainingMs = 0;
+      tank.knockbackVx = 0;
+      tank.knockbackVy = 0;
+      tank.knockbackSpinRemaining = 0;
+      tank.angle = spawn.angle;
+      tank.input = { seq: 0, moveX: 0, moveY: 0, action: false };
+      Matter.Body.setPosition(tank.body, { x: spawn.x, y: spawn.y });
+      Matter.Body.setVelocity(tank.body, { x: 0, y: 0 });
+      Matter.Body.setAngle(tank.body, spawn.angle);
+      if (!tank.bodyInWorld) {
+        Matter.Composite.add(this.engine.world, tank.body);
+        tank.bodyInWorld = true;
+      }
+    }
+  }
+
+  private killTank(tank: TankState): void {
+    if (!tank.alive) return;
+    tank.alive = false;
+    if (tank.bodyInWorld) {
+      Matter.Composite.remove(this.engine.world, tank.body);
+      tank.bodyInWorld = false;
+    }
+    this.stepEvents.push({
+      type: 'explosion',
+      x: tank.body.position.x,
+      y: tank.body.position.y,
+      ownerId: tank.player.id,
+    });
+    if (this.pendingRoundCheckMs === null) {
+      this.pendingRoundCheckMs = ROUND_CHECK_GRACE_MS;
+    }
+  }
+
+  private applySelfBulletKnockback(tank: TankState, bullet: BulletSimState): void {
+    const dirX = bullet.vx / bullet.speed;
+    const dirY = bullet.vy / bullet.speed;
+
+    // Push tank back along the bullet's travel direction
+    tank.knockbackVx += dirX * TANK_CONFIG.selfKnockbackSpeed;
+    tank.knockbackVy += dirY * TANK_CONFIG.selfKnockbackSpeed;
+
+    // Rotate tank based on impact angle / off-center hit offset
+    const rx = bullet.x - tank.body.position.x;
+    const ry = bullet.y - tank.body.position.y;
+    const cross = rx * dirY - ry * dirX;
+    const relAngle = normalizeAngle(Math.atan2(dirY, dirX) - tank.angle);
+    const spinDir =
+      Math.abs(cross) > 2.0 ? Math.sign(cross) : Math.sin(relAngle) >= 0 ? 1 : -1;
+    const spinAmount = 0.24 + Math.min(0.22, Math.abs(cross) * 0.012);
+    tank.knockbackSpinRemaining += spinDir * spinAmount;
+
+    this.stepEvents.push({
+      type: 'bounce',
+      x: bullet.x,
+      y: bullet.y,
+      ownerId: tank.player.id,
+    });
+  }
+
+  private evaluateRoundEnd(): void {
+    if (this.roundPauseTimerMs > 0 || this.winnerText) return;
+
+    const aliveTanks: TankState[] = [];
+    for (const tank of this.tanks.values()) {
+      if (tank.alive) aliveTanks.push(tank);
+    }
+
+    if (this.teamMode) {
+      const aliveTeams = new Set<0 | 1>();
+      for (const tank of aliveTanks) {
+        aliveTeams.add(tank.player.team);
+      }
+      if (aliveTeams.size > 1) return;
+
+      if (aliveTeams.size === 1) {
+        const survivingTeam = aliveTeams.values().next().value as 0 | 1;
+        this.teamScores[survivingTeam] += 1;
+        for (const tank of this.tanks.values()) {
+          if (tank.player.team === survivingTeam) {
+            tank.score = this.teamScores[survivingTeam];
+            tank.player.score = tank.score;
+          }
+        }
+        this.roundBanner = survivingTeam === 0 ? 'RED TEAM SURVIVED!' : 'BLUE TEAM SURVIVED!';
+        this.stepEvents.push({ type: 'roundEnd' });
+
+        if (this.teamScores[survivingTeam] >= this.winScore) {
+          this.winnerText = survivingTeam === 0 ? 'Red Team Wins!' : 'Blue Team Wins!';
+          this.stepEvents.push({ type: 'win' });
+          return;
+        }
+      } else {
+        this.roundBanner = 'DRAW ROUND!';
+        this.stepEvents.push({ type: 'roundEnd' });
+      }
+
+      this.roundPauseTimerMs = TANK_CONFIG.roundEndPauseMs;
+      return;
+    }
+
+    if (aliveTanks.length > 1) return;
+
+    if (aliveTanks.length === 1) {
+      const survivor = aliveTanks[0];
+      survivor.score += 1;
+      survivor.player.score = survivor.score;
+      this.roundBanner = `${survivor.player.name.toUpperCase()} SURVIVED!`;
+      this.stepEvents.push({ type: 'roundEnd' });
+
+      if (survivor.score >= this.winScore) {
+        this.winnerText = `${survivor.player.name} Wins!`;
+        this.stepEvents.push({ type: 'win' });
+        return;
+      }
+    } else {
+      this.roundBanner = 'DRAW ROUND!';
+      this.stepEvents.push({ type: 'roundEnd' });
+    }
+
+    this.roundPauseTimerMs = TANK_CONFIG.roundEndPauseMs;
+  }
+
+  applyInput(playerId: string, input: PlayerInput): void {
+    const tank = this.tanks.get(playerId);
+    if (!tank) return;
+    tank.input = {
+      seq: Number.isFinite(input.seq) ? input.seq : 0,
+      moveX: clampInput(input.moveX),
+      moveY: clampInput(input.moveY),
+      action: Boolean(input.action),
+    };
+  }
+
+  private spawnBullet(tank: TankState): void {
+    const radius = TANK_CONFIG.bulletRadius;
+    const speed = TANK_CONFIG.bulletSpeed;
+    const offset = TANK_CONFIG.radius + radius + 4;
+
+    const cosA = Math.cos(tank.angle);
+    const sinA = Math.sin(tank.angle);
+    let bx = tank.body.position.x + cosA * offset;
+    let by = tank.body.position.y + sinA * offset;
+
+    for (const wall of this.walls) {
+      if (testCircleVsWall(bx, by, radius + 0.5, wall) !== null) {
+        bx = tank.body.position.x;
+        by = tank.body.position.y;
+        break;
+      }
+    }
+
+    this.bulletSeq += 1;
+    this.bullets.push({
+      id: `bullet_${this.bulletSeq}`,
+      ownerId: tank.player.id,
+      color: tank.color,
+      x: bx,
+      y: by,
+      vx: cosA * speed,
+      vy: sinA * speed,
+      radius,
+      speed,
+      bounces: 0,
+      maxBounces: TANK_CONFIG.maxBounces,
+      ageMs: 0,
+      maxAgeMs: TANK_CONFIG.bulletMaxAgeMs,
+      trail: [{ x: bx, y: by }],
+    });
+
+    this.stepEvents.push({
+      type: 'shoot',
+      x: bx,
+      y: by,
+      ownerId: tank.player.id,
+    });
+  }
+
+  /**
+   * 4-substep swept circle solver against AABB borders, circles, capsules, and irregular rock polygons.
+   */
+  private stepBullets(dtMs: number): void {
+    if (this.bullets.length === 0) return;
+
+    const dtSec = dtMs / 1000;
+    const subDtSec = dtSec / BULLET_SUBSTEPS;
+    const subDtMs = dtMs / BULLET_SUBSTEPS;
+    const tankRadius = TANK_CONFIG.radius;
+
+    for (let i = this.bullets.length - 1; i >= 0; i--) {
+      const b = this.bullets[i];
+      let destroyed = false;
+
+      for (let s = 0; s < BULLET_SUBSTEPS; s++) {
+        b.ageMs += subDtMs;
+        if (b.ageMs >= b.maxAgeMs) {
+          destroyed = true;
+          break;
+        }
+
+        b.x += b.vx * subDtSec;
+        b.y += b.vy * subDtSec;
+
+        for (const wall of this.walls) {
+          const hit = testCircleVsWall(b.x, b.y, b.radius, wall);
+          if (!hit) continue;
+
+          b.x = hit.cx + hit.nx * (b.radius + 0.5);
+          b.y = hit.cy + hit.ny * (b.radius + 0.5);
+          b.bounces += 1;
+
+          if (b.bounces > b.maxBounces) {
+            destroyed = true;
+            this.stepEvents.push({ type: 'explosion', x: b.x, y: b.y });
+            break;
+          }
+
+          const dot = b.vx * hit.nx + b.vy * hit.ny;
+          b.vx = b.vx - 2 * dot * hit.nx;
+          b.vy = b.vy - 2 * dot * hit.ny;
+          const len = Math.hypot(b.vx, b.vy) || 1;
+          b.vx = (b.vx / len) * b.speed;
+          b.vy = (b.vy / len) * b.speed;
+
+          b.trail.push({ x: b.x, y: b.y });
+          if (b.trail.length > MAX_TRAIL_VERTICES) {
+            b.trail.shift();
+          }
+          this.stepEvents.push({ type: 'bounce', x: b.x, y: b.y });
+          break;
+        }
+
+        if (destroyed) {
+          break;
+        }
+
+        const hitDistSq = (b.radius + tankRadius) * (b.radius + tankRadius);
+        for (const tank of this.tanks.values()) {
+          if (!tank.alive) continue;
+
+          const isOwner = b.ownerId === tank.player.id;
+          if (isOwner && b.bounces === 0 && b.ageMs < SELF_HIT_GRACE_MS) {
+            continue;
+          }
+
+          const dx = b.x - tank.body.position.x;
+          const dy = b.y - tank.body.position.y;
+          if (dx * dx + dy * dy < hitDistSq) {
+            destroyed = true;
+            const ownerTank = this.tanks.get(b.ownerId);
+            const isTeammate =
+              this.teamMode &&
+              !isOwner &&
+              ownerTank !== undefined &&
+              ownerTank.player.team === tank.player.team;
+            if (isOwner || isTeammate) {
+              // Returning self-shot or friendly team shot pushes tank back & rotates slightly instead of killing
+              this.applySelfBulletKnockback(tank, b);
+            } else {
+              this.killTank(tank);
+            }
+            break;
+          }
+        }
+
+        if (destroyed) {
+          break;
+        }
+      }
+
+      if (destroyed) {
+        this.bullets.splice(i, 1);
+      }
+    }
+  }
+
+  getBulletsDebug(): ReadonlyArray<BulletSimState> {
+    return this.bullets;
+  }
+
+  getTankDebug(playerId: string): { x: number; y: number; angle: number; alive: boolean } | undefined {
+    const t = this.tanks.get(playerId);
+    if (!t) return undefined;
+    return {
+      x: t.body.position.x,
+      y: t.body.position.y,
+      angle: t.angle,
+      alive: t.alive,
+    };
+  }
+
+  step(dtMs: number): GameEvent[] {
+    this.stepEvents = [];
+
+    if (this.winnerText) {
+      this.lastEvents = [];
+      return [];
+    }
+
+    if (this.roundPauseTimerMs > 0) {
+      this.roundPauseTimerMs = Math.max(0, this.roundPauseTimerMs - dtMs);
+      if (this.roundPauseTimerMs <= 0) {
+        this.resetRound();
+      }
+      this.lastEvents = [...this.stepEvents];
+      return this.stepEvents;
+    }
+
+    const dtSec = dtMs / 1000;
+
+    for (const tank of this.tanks.values()) {
+      const prevReload = tank.reloadRemainingMs;
+      if (prevReload > 0) {
+        tank.reloadRemainingMs = Math.max(0, prevReload - dtMs);
+        if (tank.alive && prevReload > 0 && tank.reloadRemainingMs === 0) {
+          this.stepEvents.push({
+            type: 'reload_ready',
+            x: tank.body.position.x,
+            y: tank.body.position.y,
+            ownerId: tank.player.id,
+          });
+        }
+      }
+
+      if (!tank.alive) continue;
+
+      // Tank-tread controls:
+      // moveX = rotation only (-1 left, +1 right)
+      // moveY = drive forward (+1) or reverse (-1) along facing angle
+      const turn = clampInput(tank.input.moveX);
+      const throttle = clampInput(tank.input.moveY);
+
+      if (Math.abs(turn) > TANK_CONFIG.inputDeadzone) {
+        tank.angle = normalizeAngle(
+          tank.angle + turn * TANK_CONFIG.turnRateRadPerSec * dtSec
+        );
+      }
+
+      // Apply smooth rotational twist from self-bullet impact
+      if (Math.abs(tank.knockbackSpinRemaining) > 0.002) {
+        const spinStep = tank.knockbackSpinRemaining * 0.35;
+        tank.knockbackSpinRemaining -= spinStep;
+        tank.angle = normalizeAngle(tank.angle + spinStep);
+      } else {
+        tank.knockbackSpinRemaining = 0;
+      }
+
+      Matter.Body.setAngle(tank.body, tank.angle);
+
+      let targetDriveVx = 0;
+      let targetDriveVy = 0;
+      if (throttle > TANK_CONFIG.inputDeadzone) {
+        const spd = throttle * TANK_CONFIG.forwardSpeed;
+        targetDriveVx = Math.cos(tank.angle) * spd;
+        targetDriveVy = Math.sin(tank.angle) * spd;
+      } else if (throttle < -TANK_CONFIG.inputDeadzone) {
+        const spd = throttle * TANK_CONFIG.reverseSpeed;
+        targetDriveVx = Math.cos(tank.angle) * spd;
+        targetDriveVy = Math.sin(tank.angle) * spd;
+      }
+
+      // Decay knockback impulse cleanly
+      tank.knockbackVx *= 0.87;
+      tank.knockbackVy *= 0.87;
+      if (Math.abs(tank.knockbackVx) < 0.04) tank.knockbackVx = 0;
+      if (Math.abs(tank.knockbackVy) < 0.04) tank.knockbackVy = 0;
+
+      const curVx = tank.body.velocity.x;
+      const curVy = tank.body.velocity.y;
+      const blend = TANK_CONFIG.velocityBlend;
+      const driveVx = curVx + (targetDriveVx - curVx) * blend;
+      const driveVy = curVy + (targetDriveVy - curVy) * blend;
+
+      const totalVx =
+        (Math.abs(driveVx) < 0.02 && targetDriveVx === 0 ? 0 : driveVx) + tank.knockbackVx;
+      const totalVy =
+        (Math.abs(driveVy) < 0.02 && targetDriveVy === 0 ? 0 : driveVy) + tank.knockbackVy;
+
+      Matter.Body.setVelocity(tank.body, { x: totalVx, y: totalVy });
+
+      if (tank.input.action && tank.reloadRemainingMs <= 0) {
+        tank.reloadRemainingMs = this.reloadDurationMs;
+        this.spawnBullet(tank);
+      }
+    }
+
+    Matter.Engine.update(this.engine, dtMs);
+    this.stepBullets(dtMs);
+
+    if (this.pendingRoundCheckMs !== null) {
+      this.pendingRoundCheckMs -= dtMs;
+      if (this.pendingRoundCheckMs <= 0) {
+        this.pendingRoundCheckMs = null;
+        this.evaluateRoundEnd();
+      }
+    }
+
+    this.lastEvents = [...this.stepEvents];
+    return this.stepEvents;
+  }
+
+  getSnapshot(tick: number, phase: RoomPhase, countdownSec: number): GameSnapshot {
+    const entities: EntityState[] = [];
+    const scores: Record<string, number> = {};
+    const now = Date.now();
+
+    for (const wall of this.walls) {
+      if (wall.kind === 'aabb') {
+        entities.push({
+          id: wall.id,
+          kind: 'wall',
+          x: wall.x,
+          y: wall.y,
+          angle: 0,
+          vx: 0,
+          vy: 0,
+          width: wall.width,
+          height: wall.height,
+          shape: 'rect',
+          variant: wall.variant,
+        });
+      } else if (wall.kind === 'circle') {
+        entities.push({
+          id: wall.id,
+          kind: 'wall',
+          x: wall.x,
+          y: wall.y,
+          angle: 0,
+          vx: 0,
+          vy: 0,
+          radius: wall.radius,
+          shape: 'circle',
+          variant: wall.variant,
+        });
+      } else {
+        entities.push({
+          id: wall.id,
+          kind: 'wall',
+          x: wall.x,
+          y: wall.y,
+          angle: 0,
+          vx: 0,
+          vy: 0,
+          shape: wall.shape,
+          variant: wall.variant,
+          points: wall.points,
+          ax: wall.ax,
+          ay: wall.ay,
+          bx: wall.bx,
+          by: wall.by,
+          rA: wall.rA,
+          rB: wall.rB,
+        });
+      }
+    }
+
+    for (const tank of this.tanks.values()) {
+      scores[tank.player.id] = tank.score;
+      const reloadPct =
+        this.reloadDurationMs > 0
+          ? Math.max(0, Math.min(1, 1 - tank.reloadRemainingMs / this.reloadDurationMs))
+          : 1;
+
+      entities.push({
+        id: tank.player.id,
+        kind: 'tank',
+        x: tank.body.position.x,
+        y: tank.body.position.y,
+        angle: tank.angle,
+        vx: tank.body.velocity.x,
+        vy: tank.body.velocity.y,
+        radius: TANK_CONFIG.radius,
+        width: TANK_CONFIG.hullWidth,
+        height: TANK_CONFIG.hullHeight,
+        color: tank.color,
+        ownerId: tank.player.id,
+        team: tank.player.team,
+        hp: tank.alive ? 1 : 0,
+        reloadPct,
+      });
+    }
+
+    for (const bullet of this.bullets) {
+      entities.push({
+        id: bullet.id,
+        kind: 'bullet',
+        x: bullet.x,
+        y: bullet.y,
+        angle: Math.atan2(bullet.vy, bullet.vx),
+        vx: bullet.vx,
+        vy: bullet.vy,
+        radius: bullet.radius,
+        color: bullet.color,
+        ownerId: bullet.ownerId,
+        bounces: bullet.bounces,
+        trail: bullet.trail.map((pt) => ({ x: pt.x, y: pt.y })),
+      });
+    }
+
+    return {
+      tick,
+      timestamp: now,
+      serverTime: now,
+      mode: 'tank',
+      phase,
+      countdownSec,
+      timeRemainingSec: 0,
+      entities,
+      scores,
+      ...(this.teamMode ? { teamScores: [this.teamScores[0], this.teamScores[1]] } : {}),
+      winnerText: this.winnerText,
+      roundBanner: this.roundBanner,
+      mapId: this.mapDef.id,
+      winScore: this.winScore,
+      reloadDurationMs: this.reloadDurationMs,
+      teamMode: this.teamMode,
+      events: [...this.lastEvents],
+    };
+  }
+
+  isGameOver(): { over: boolean; winnerText?: string } {
+    if (this.winnerText) {
+      return { over: true, winnerText: this.winnerText };
+    }
+    return { over: false };
+  }
+
+  destroy(): void {
+    if (this.engine) {
+      Matter.Composite.clear(this.engine.world, false);
+      Matter.Engine.clear(this.engine);
+    }
+    this.walls = [];
+    this.wallBodies = [];
+    this.tanks.clear();
+    this.bullets = [];
+  }
+}

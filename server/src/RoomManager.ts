@@ -1,0 +1,465 @@
+import {
+  DEFAULT_ROOM_SETTINGS,
+  MAX_PLAYERS,
+  MIN_PLAYERS,
+  PLAYER_COLORS,
+  RACE_TRACKS,
+  SOCKET_EVENTS,
+  TANK_MAPS,
+  type GameModeId,
+  type PlayerInfo,
+  type PlayerInput,
+  type RaceHandlingPreset,
+  type RoomPhase,
+  type RoomSettings,
+  type RoomState,
+  type SoccerGoalSize,
+  type TankReloadMs,
+} from '@action24/shared';
+import { GameLoop, type TypedServer } from './GameLoop.js';
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CODE_LENGTH = 4;
+const VALID_MODES = new Set<GameModeId>(['tank', 'soccer', 'race']);
+const VALID_HANDLING = new Set<RaceHandlingPreset>(['formula', 'balanced', 'rally']);
+const VALID_RELOAD_MS = new Set<TankReloadMs>([2000, 4000, 5000]);
+const VALID_SOCCER_GOAL_SIZES = new Set<SoccerGoalSize>(['big', 'small']);
+
+interface RoomRecord {
+  code: string;
+  hostId: string;
+  mode: GameModeId;
+  phase: RoomPhase;
+  settings: RoomSettings;
+  players: PlayerInfo[];
+  loop: GameLoop | null;
+}
+
+function sanitizeName(raw: string, fallback: string): string {
+  const trimmed = (raw ?? '').trim().slice(0, 16);
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+export class RoomManager {
+  private readonly io: TypedServer;
+  private readonly rooms = new Map<string, RoomRecord>();
+  private readonly socketToRoom = new Map<string, string>();
+  private botSeq = 0;
+
+  constructor(io: TypedServer) {
+    this.io = io;
+  }
+
+  getRoomCount(): number {
+    return this.rooms.size;
+  }
+
+  createRoom(socketId: string, name: string): void {
+    if (this.socketToRoom.has(socketId)) {
+      this.handleDisconnect(socketId);
+    }
+
+    const code = this.generateUniqueCode();
+    const hostPlayer: PlayerInfo = {
+      id: socketId,
+      name: sanitizeName(name, 'Player 1'),
+      slot: 0,
+      color: PLAYER_COLORS[0],
+      team: 0,
+      ready: true,
+      score: 0,
+      connected: true,
+    };
+
+    const room: RoomRecord = {
+      code,
+      hostId: socketId,
+      mode: 'tank',
+      phase: 'lobby',
+      settings: { ...DEFAULT_ROOM_SETTINGS },
+      players: [hostPlayer],
+      loop: null,
+    };
+
+    this.rooms.set(code, room);
+    this.socketToRoom.set(socketId, code);
+    this.io.sockets?.sockets?.get(socketId)?.join(code);
+    this.emitRoomState(room);
+  }
+
+  joinRoom(socketId: string, code: string, name: string): void {
+    const normalizedCode = (code ?? '').trim().toUpperCase();
+    const room = this.rooms.get(normalizedCode);
+
+    if (!room) {
+      this.emitError(socketId, `Room "${normalizedCode}" was not found.`);
+      return;
+    }
+
+    if (room.phase !== 'lobby') {
+      this.emitError(socketId, 'That match has already started.');
+      return;
+    }
+
+    if (room.players.length >= MAX_PLAYERS) {
+      this.emitError(socketId, 'Room is full (maximum 4 players).');
+      return;
+    }
+
+    if (this.socketToRoom.get(socketId) === normalizedCode) {
+      this.emitRoomState(room);
+      return;
+    }
+
+    if (this.socketToRoom.has(socketId)) {
+      this.handleDisconnect(socketId);
+    }
+
+    const slot = this.findLowestFreeSlot(room);
+    if (slot === null) {
+      this.emitError(socketId, 'Room is full (maximum 4 players).');
+      return;
+    }
+
+    const player: PlayerInfo = {
+      id: socketId,
+      name: sanitizeName(name, `Player ${slot + 1}`),
+      slot,
+      color: PLAYER_COLORS[slot],
+      team: (slot % 2) as 0 | 1,
+      ready: false,
+      score: 0,
+      connected: true,
+    };
+
+    room.players.push(player);
+    room.players.sort((a, b) => a.slot - b.slot);
+    this.socketToRoom.set(socketId, normalizedCode);
+    this.io.sockets?.sockets?.get(socketId)?.join(normalizedCode);
+    this.emitRoomState(room);
+  }
+
+  leaveRoom(socketId: string): void {
+    this.handleDisconnect(socketId);
+  }
+
+  selectMode(socketId: string, mode: GameModeId): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return;
+
+    if (room.hostId !== socketId) {
+      this.emitError(socketId, 'Only the host can change the game mode.');
+      return;
+    }
+
+    if (room.phase !== 'lobby') {
+      this.emitError(socketId, 'Cannot change mode while a match is running.');
+      return;
+    }
+
+    if (!VALID_MODES.has(mode)) {
+      this.emitError(socketId, 'Invalid game mode.');
+      return;
+    }
+
+    room.mode = mode;
+    this.emitRoomState(room);
+  }
+
+  updateSettings(socketId: string, partial: Partial<RoomSettings>): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return;
+
+    if (room.hostId !== socketId) {
+      this.emitError(socketId, 'Only the host can change match settings.');
+      return;
+    }
+
+    if (room.phase !== 'lobby') {
+      this.emitError(socketId, 'Cannot change settings while a match is running.');
+      return;
+    }
+
+    if (!partial || typeof partial !== 'object') return;
+
+    const next: RoomSettings = { ...room.settings };
+
+    if (
+      typeof partial.tankMap === 'string' &&
+      Object.prototype.hasOwnProperty.call(TANK_MAPS, partial.tankMap)
+    ) {
+      next.tankMap = partial.tankMap;
+    }
+    if (typeof partial.tankTeamMode === 'boolean') {
+      next.tankTeamMode = partial.tankTeamMode;
+    }
+    if (partial.tankWinScore !== undefined) {
+      next.tankWinScore = clampInt(partial.tankWinScore, 3, 15, next.tankWinScore);
+    }
+    if (
+      typeof partial.tankReloadMs === 'number' &&
+      VALID_RELOAD_MS.has(partial.tankReloadMs as TankReloadMs)
+    ) {
+      next.tankReloadMs = partial.tankReloadMs as TankReloadMs;
+    }
+    if (partial.soccerWinScore !== undefined) {
+      next.soccerWinScore = clampInt(partial.soccerWinScore, 3, 15, next.soccerWinScore);
+    }
+    if (
+      typeof partial.soccerGoalSize === 'string' &&
+      VALID_SOCCER_GOAL_SIZES.has(partial.soccerGoalSize as SoccerGoalSize)
+    ) {
+      next.soccerGoalSize = partial.soccerGoalSize as SoccerGoalSize;
+    }
+    if (
+      typeof partial.raceTrack === 'string' &&
+      Object.prototype.hasOwnProperty.call(RACE_TRACKS, partial.raceTrack)
+    ) {
+      next.raceTrack = partial.raceTrack;
+    }
+    if (
+      typeof partial.raceHandling === 'string' &&
+      VALID_HANDLING.has(partial.raceHandling)
+    ) {
+      next.raceHandling = partial.raceHandling;
+    }
+    if (partial.raceTotalLaps !== undefined) {
+      next.raceTotalLaps = clampInt(partial.raceTotalLaps, 1, 10, next.raceTotalLaps);
+    }
+
+    room.settings = next;
+    this.emitRoomState(room);
+  }
+
+  toggleReady(socketId: string): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room || room.phase !== 'lobby') return;
+
+    const player = room.players.find((p) => p.id === socketId);
+    if (!player) return;
+
+    player.ready = !player.ready;
+    this.emitRoomState(room);
+  }
+
+  addBot(socketId: string): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) {
+      this.emitError(socketId, 'Room not found. Please create or join a room.');
+      return;
+    }
+
+    if (room.hostId !== socketId) {
+      this.emitError(socketId, 'Only the host can add bots.');
+      return;
+    }
+
+    if (room.phase !== 'lobby') {
+      this.emitError(socketId, 'Bots can only be added in the lobby.');
+      return;
+    }
+
+    if (room.players.length >= MAX_PLAYERS) {
+      this.emitError(socketId, 'Room is full (maximum 4 players).');
+      return;
+    }
+
+    const slot = this.findLowestFreeSlot(room);
+    if (slot === null) {
+      this.emitError(socketId, 'Room is full (maximum 4 players).');
+      return;
+    }
+
+    this.botSeq += 1;
+    const bot: PlayerInfo = {
+      id: `bot-${slot}-${this.botSeq}-${Date.now()}`,
+      name: `Bot ${slot + 1}`,
+      slot,
+      color: PLAYER_COLORS[slot],
+      team: (slot % 2) as 0 | 1,
+      ready: true,
+      score: 0,
+      connected: true,
+      isBot: true,
+    };
+
+    room.players.push(bot);
+    room.players.sort((a, b) => a.slot - b.slot);
+    this.io.sockets?.sockets?.get(socketId)?.join(room.code);
+    this.emitRoomState(room);
+  }
+
+  startGame(socketId: string): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return;
+
+    if (room.hostId !== socketId) {
+      this.emitError(socketId, 'Only the host can start the match.');
+      return;
+    }
+
+    if (room.phase !== 'lobby') return;
+
+    if (room.players.length < MIN_PLAYERS) {
+      this.emitError(socketId, 'Need at least 2 players — add a bot or invite a friend!');
+      return;
+    }
+
+    const host = room.players.find((p) => p.id === room.hostId);
+    if (host) {
+      host.ready = true;
+    }
+
+    const unreadyHumans = room.players.filter(
+      (p) => !p.isBot && p.id !== room.hostId && p.connected && !p.ready
+    );
+    if (unreadyHumans.length > 0) {
+      this.emitError(socketId, 'All players must be ready before starting.');
+      return;
+    }
+
+    for (const p of room.players) {
+      p.score = 0;
+    }
+
+    room.loop?.destroy();
+    room.phase = 'countdown';
+    room.loop = new GameLoop(this.io, room.code, room.mode, room.players, { ...room.settings }, {
+      onPhaseChange: (phase) => {
+        room.phase = phase;
+        this.emitRoomState(room);
+      },
+      onGameOver: (scores) => {
+        room.phase = 'gameover';
+        for (const player of room.players) {
+          if (scores[player.id] !== undefined) {
+            player.score = scores[player.id];
+          }
+        }
+        this.emitRoomState(room);
+      },
+    });
+
+    this.emitRoomState(room);
+    room.loop.start();
+  }
+
+  rematch(socketId: string): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return;
+
+    if (room.hostId !== socketId) {
+      this.emitError(socketId, 'Only the host can trigger a rematch.');
+      return;
+    }
+
+    if (room.phase !== 'gameover' && room.phase !== 'playing') return;
+
+    room.loop?.destroy();
+    room.loop = null;
+
+    room.players = room.players.filter((p) => p.isBot || p.connected);
+    for (const player of room.players) {
+      player.score = 0;
+      player.ready = true;
+    }
+
+    room.phase = 'lobby';
+    this.emitRoomState(room);
+  }
+
+  handleDisconnect(socketId: string): void {
+    const code = this.socketToRoom.get(socketId);
+    if (!code) return;
+
+    this.socketToRoom.delete(socketId);
+    this.io.sockets?.sockets?.get(socketId)?.leave(code);
+
+    const room = this.rooms.get(code);
+    if (!room) return;
+
+    const player = room.players.find((p) => p.id === socketId);
+    if (!player) return;
+
+    if (room.phase === 'lobby') {
+      room.players = room.players.filter((p) => p.id !== socketId);
+    } else {
+      player.connected = false;
+    }
+
+    const connectedHumans = room.players.filter((p) => !p.isBot && p.connected);
+    if (connectedHumans.length === 0) {
+      room.loop?.destroy();
+      room.loop = null;
+      this.rooms.delete(code);
+      return;
+    }
+
+    if (room.hostId === socketId) {
+      room.hostId = connectedHumans[0].id;
+      if (room.phase === 'lobby') {
+        connectedHumans[0].ready = true;
+      }
+    }
+
+    this.emitRoomState(room);
+  }
+
+  applyInput(socketId: string, input: PlayerInput): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room || !room.loop) return;
+    room.loop.applyInput(socketId, input);
+  }
+
+  private getRoomForSocket(socketId: string): RoomRecord | undefined {
+    const code = this.socketToRoom.get(socketId);
+    if (!code) return undefined;
+    return this.rooms.get(code);
+  }
+
+  private findLowestFreeSlot(room: RoomRecord): (0 | 1 | 2 | 3) | null {
+    const used = new Set(room.players.map((p) => p.slot));
+    for (const slot of [0, 1, 2, 3] as const) {
+      if (!used.has(slot)) return slot;
+    }
+    return null;
+  }
+
+  private generateUniqueCode(): string {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      let code = '';
+      for (let i = 0; i < CODE_LENGTH; i++) {
+        const idx = Math.floor(Math.random() * CODE_ALPHABET.length);
+        code += CODE_ALPHABET[idx];
+      }
+      if (!this.rooms.has(code)) {
+        return code;
+      }
+    }
+    throw new Error('Unable to generate unique room code');
+  }
+
+  private toRoomState(room: RoomRecord): RoomState {
+    return {
+      code: room.code,
+      hostId: room.hostId,
+      mode: room.mode,
+      phase: room.phase,
+      settings: { ...room.settings },
+      players: room.players.map((p) => ({ ...p })),
+    };
+  }
+
+  private emitRoomState(room: RoomRecord): void {
+    this.io.to(room.code).emit(SOCKET_EVENTS.ROOM_STATE, this.toRoomState(room));
+  }
+
+  private emitError(socketId: string, message: string): void {
+    this.io.to(socketId).emit(SOCKET_EVENTS.ROOM_ERROR, { message });
+  }
+}

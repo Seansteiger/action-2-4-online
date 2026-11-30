@@ -1,0 +1,115 @@
+import cors from 'cors';
+import express from 'express';
+import http from 'node:http';
+import os from 'node:os';
+import { Server } from 'socket.io';
+import {
+  SERVER_TICK_HZ,
+  SOCKET_EVENTS,
+  type ClientToServerEvents,
+  type ServerToClientEvents,
+} from '@action24/shared';
+import { RoomManager } from './RoomManager.js';
+
+const PORT = Number(process.env.PORT) || 3001;
+
+const app = express();
+app.use(cors({ origin: '*' }));
+app.use(express.json());
+
+const httpServer = http.createServer(app);
+const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST'],
+  },
+});
+
+const roomManager = new RoomManager(io);
+
+app.get('/health', (_req, res) => {
+  res.json({
+    ok: true,
+    rooms: roomManager.getRoomCount(),
+  });
+});
+
+io.on('connection', (socket) => {
+  socket.on(SOCKET_EVENTS.ROOM_CREATE, (payload) => {
+    roomManager.createRoom(socket.id, payload?.name ?? '');
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_JOIN, (payload) => {
+    roomManager.joinRoom(socket.id, payload?.code ?? '', payload?.name ?? '');
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_LEAVE, () => {
+    roomManager.leaveRoom(socket.id);
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_SELECT_MODE, (payload) => {
+    if (payload?.mode) {
+      roomManager.selectMode(socket.id, payload.mode);
+    }
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_UPDATE_SETTINGS, (payload) => {
+    if (payload) {
+      roomManager.updateSettings(socket.id, payload);
+    }
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_TOGGLE_READY, () => {
+    roomManager.toggleReady(socket.id);
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_ADD_BOT, () => {
+    roomManager.addBot(socket.id);
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_START, () => {
+    roomManager.startGame(socket.id);
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_REMATCH, () => {
+    roomManager.rematch(socket.id);
+  });
+
+  socket.on(SOCKET_EVENTS.PLAYER_INPUT, (input) => {
+    if (input) {
+      roomManager.applyInput(socket.id, input);
+    }
+  });
+
+  socket.on('disconnect', () => {
+    roomManager.handleDisconnect(socket.id);
+  });
+});
+
+function getLanIpv4Addresses(): string[] {
+  const interfaces = os.networkInterfaces();
+  const addresses: string[] = [];
+
+  for (const entries of Object.values(interfaces)) {
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (entry.family === 'IPv4' && !entry.internal) {
+        addresses.push(entry.address);
+      }
+    }
+  }
+
+  return addresses;
+}
+
+httpServer.listen(PORT, '0.0.0.0', () => {
+  console.log(`Action 2-4 Online server listening on http://localhost:${PORT} (${SERVER_TICK_HZ} Hz)`);
+  const lanIps = getLanIpv4Addresses();
+  if (lanIps.length > 0) {
+    for (const ip of lanIps) {
+      console.log(`LAN URL for phones: http://${ip}:5173 (API: http://${ip}:${PORT})`);
+    }
+  } else {
+    console.log('No external LAN IPv4 interfaces detected.');
+  }
+});
