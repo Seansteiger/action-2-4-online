@@ -2,12 +2,17 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } f
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
+  buildTaperedCapsuleVertices,
   lerpAngle,
+  polygonCentroid,
   TANK_CONFIG,
+  TANK_MAPS,
   type GameModeId,
   type GameSnapshot,
   type PlayerInfo,
   type RoomPhase,
+  type TankMapId,
+  type Vec2,
 } from '@action24/shared';
 import { inputManager } from '../input/InputManager';
 import { socketClient } from '../network/SocketClient';
@@ -52,6 +57,243 @@ interface PredictedTankState {
   mapId: string | undefined;
 }
 
+interface PendingTankInput {
+  seq: number;
+  moveX: number;
+  moveY: number;
+  angle: number;
+  dtSec: number;
+}
+
+type ClientTankObstacle =
+  | { kind: 'circle'; x: number; y: number; radius: number }
+  | { kind: 'poly'; points: ReadonlyArray<Vec2>; centroid: Vec2 };
+
+const TANK_OBSTACLE_CACHE = new Map<TankMapId, ClientTankObstacle[]>();
+const TANK_ARENA_WALL_THICKNESS = 24;
+
+function getTankObstaclesForMap(mapId: string | undefined): ReadonlyArray<ClientTankObstacle> {
+  if (!mapId || !(mapId in TANK_MAPS)) {
+    return [];
+  }
+  const typedId = mapId as TankMapId;
+  const cached = TANK_OBSTACLE_CACHE.get(typedId);
+  if (cached) {
+    return cached;
+  }
+
+  const mapDef = TANK_MAPS[typedId];
+  const colliders: ClientTankObstacle[] = [];
+  for (const obs of mapDef.obstacles) {
+    if (obs.kind === 'circle') {
+      colliders.push({ kind: 'circle', x: obs.x, y: obs.y, radius: obs.radius });
+    } else if (obs.kind === 'capsule') {
+      const pts = buildTaperedCapsuleVertices(
+        obs.ax,
+        obs.ay,
+        obs.rA,
+        obs.bx,
+        obs.by,
+        obs.rB,
+        10
+      );
+      colliders.push({ kind: 'poly', points: pts, centroid: polygonCentroid(pts) });
+    } else {
+      colliders.push({
+        kind: 'poly',
+        points: obs.points,
+        centroid: polygonCentroid(obs.points),
+      });
+    }
+  }
+  TANK_OBSTACLE_CACHE.set(typedId, colliders);
+  return colliders;
+}
+
+function isPointInConvexPolygon(px: number, py: number, pts: ReadonlyArray<Vec2>): boolean {
+  let sign = 0;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+    if (Math.abs(cross) < 1e-6) continue;
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (sign !== s) return false;
+  }
+  return sign !== 0;
+}
+
+function resolveTankPositionAndVelocity(
+  startX: number,
+  startY: number,
+  startVx: number,
+  startVy: number,
+  radius: number,
+  obstacles: ReadonlyArray<ClientTankObstacle>
+): { x: number; y: number; vx: number; vy: number } {
+  let x = startX;
+  let y = startY;
+  let vx = startVx;
+  let vy = startVy;
+
+  const minBoundX = TANK_ARENA_WALL_THICKNESS + radius;
+  const maxBoundX = ARENA_WIDTH - TANK_ARENA_WALL_THICKNESS - radius;
+  const minBoundY = TANK_ARENA_WALL_THICKNESS + radius;
+  const maxBoundY = ARENA_HEIGHT - TANK_ARENA_WALL_THICKNESS - radius;
+
+  const clampBounds = () => {
+    if (x < minBoundX) {
+      x = minBoundX;
+      if (vx < 0) vx = 0;
+    } else if (x > maxBoundX) {
+      x = maxBoundX;
+      if (vx > 0) vx = 0;
+    }
+    if (y < minBoundY) {
+      y = minBoundY;
+      if (vy < 0) vy = 0;
+    } else if (y > maxBoundY) {
+      y = maxBoundY;
+      if (vy > 0) vy = 0;
+    }
+  };
+
+  for (let iter = 0; iter < 2; iter++) {
+    clampBounds();
+
+    for (const obs of obstacles) {
+      if (obs.kind === 'circle') {
+        const dx = x - obs.x;
+        const dy = y - obs.y;
+        const minDist = radius + obs.radius;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < minDist * minDist) {
+          const dist = Math.sqrt(distSq);
+          const nx = dist > 1e-6 ? dx / dist : 1;
+          const ny = dist > 1e-6 ? dy / dist : 0;
+          x = obs.x + nx * minDist;
+          y = obs.y + ny * minDist;
+          const vn = vx * nx + vy * ny;
+          if (vn < 0) {
+            vx -= vn * nx;
+            vy -= vn * ny;
+          }
+        }
+        continue;
+      }
+
+      const pts = obs.points;
+      const n = pts.length;
+      if (n < 3) continue;
+
+      let bestDistSq = Infinity;
+      let bestCx = x;
+      let bestCy = y;
+      let bestEdgeNx = 0;
+      let bestEdgeNy = -1;
+
+      for (let i = 0; i < n; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % n];
+        const ex = b.x - a.x;
+        const ey = b.y - a.y;
+        const lenSq = ex * ex + ey * ey || 1;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * ex + (y - a.y) * ey) / lenSq));
+        const qx = a.x + ex * t;
+        const qy = a.y + ey * t;
+        const dx = x - qx;
+        const dy = y - qy;
+        const dSq = dx * dx + dy * dy;
+
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestCx = qx;
+          bestCy = qy;
+
+          const edgeLen = Math.sqrt(lenSq);
+          let enx = -ey / edgeLen;
+          let eny = ex / edgeLen;
+          if (enx * (qx - obs.centroid.x) + eny * (qy - obs.centroid.y) < 0) {
+            enx = -enx;
+            eny = -eny;
+          }
+          bestEdgeNx = enx;
+          bestEdgeNy = eny;
+        }
+      }
+
+      const inside = isPointInConvexPolygon(x, y, pts);
+      if (!inside && bestDistSq >= radius * radius) {
+        continue;
+      }
+
+      let nx = bestEdgeNx;
+      let ny = bestEdgeNy;
+      if (!inside && bestDistSq > 1e-8) {
+        const dist = Math.sqrt(bestDistSq);
+        nx = (x - bestCx) / dist;
+        ny = (y - bestCy) / dist;
+      }
+
+      x = bestCx + nx * radius;
+      y = bestCy + ny * radius;
+      const vn = vx * nx + vy * ny;
+      if (vn < 0) {
+        vx -= vn * nx;
+        vy -= vn * ny;
+      }
+    }
+  }
+
+  clampBounds();
+  return { x, y, vx, vy };
+}
+
+function stepPredictedTankMotion(
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  angle: number,
+  moveY: number,
+  dtSec: number,
+  obstacles: ReadonlyArray<ClientTankObstacle>
+): { x: number; y: number; vx: number; vy: number } {
+  let targetDriveVx = 0;
+  let targetDriveVy = 0;
+  if (moveY > TANK_CONFIG.inputDeadzone) {
+    const spd = moveY * TANK_CONFIG.forwardSpeed;
+    targetDriveVx = Math.cos(angle) * spd;
+    targetDriveVy = Math.sin(angle) * spd;
+  } else if (moveY < -TANK_CONFIG.inputDeadzone) {
+    const spd = moveY * TANK_CONFIG.reverseSpeed;
+    targetDriveVx = Math.cos(angle) * spd;
+    targetDriveVy = Math.sin(angle) * spd;
+  }
+
+  const frameSteps = dtSec * 60;
+  const stepBlend = 1 - Math.pow(1 - TANK_CONFIG.velocityBlend, frameSteps);
+  const airDamp = Math.pow(0.85, frameSteps);
+  const driveVx = (vx + (targetDriveVx - vx) * stepBlend) * airDamp;
+  const driveVy = (vy + (targetDriveVy - vy) * stepBlend) * airDamp;
+
+  const nextVx = Math.abs(driveVx) < 0.02 && targetDriveVx === 0 ? 0 : driveVx;
+  const nextVy = Math.abs(driveVy) < 0.02 && targetDriveVy === 0 ? 0 : driveVy;
+  const nextX = x + nextVx * frameSteps;
+  const nextY = y + nextVy * frameSteps;
+
+  return resolveTankPositionAndVelocity(
+    nextX,
+    nextY,
+    nextVx,
+    nextVy,
+    TANK_CONFIG.radius,
+    obstacles
+  );
+}
+
 function normalizeAngle(angle: number): number {
   let a = angle;
   while (a > Math.PI) a -= Math.PI * 2;
@@ -83,6 +325,12 @@ export function GameCanvas({
   const skidMarksRef = useRef<SkidMarkSystem>(new SkidMarkSystem());
   const soccerDragRef = useRef<SoccerDragState | null>(null);
   const predictedTankRef = useRef<PredictedTankState | null>(null);
+  const pendingTankInputsRef = useRef<PendingTankInput[]>([]);
+  const lastAckedSeqRef = useRef<number>(0);
+  const lastReconciledTickRef = useRef<number>(-1);
+  const lastRotateActiveMsRef = useRef<number>(0);
+  const wasRotatingRef = useRef<boolean>(false);
+  const knockbackSpinActiveUntilMsRef = useRef<number>(0);
 
   const lastEventTickRef = useRef<number>(-1);
   const lastModeRef = useRef<GameModeId | null>(null);
@@ -153,6 +401,7 @@ export function GameCanvas({
 
       if (canvas && ctx) {
         const snapshot = socketClient.getInterpolatedSnapshot(Date.now());
+        const latestSnapshot = socketClient.getLatestSnapshot() ?? snapshot;
         const scaleX = canvas.width / ARENA_WIDTH;
         const scaleY = canvas.height / ARENA_HEIGHT;
 
@@ -196,6 +445,12 @@ export function GameCanvas({
               particlesRef.current.clear();
               skidMarksRef.current.clear();
               predictedTankRef.current = null;
+              pendingTankInputsRef.current = [];
+              lastAckedSeqRef.current = 0;
+              lastReconciledTickRef.current = -1;
+              wasRotatingRef.current = false;
+              knockbackSpinActiveUntilMsRef.current = 0;
+              inputManager.setPredictedTankAngle(undefined);
             }
 
             if (
@@ -283,23 +538,36 @@ export function GameCanvas({
           // Zero-latency client-side prediction for the local Tank during active play
           let renderSnapshot = snapshot;
           const localId = localPlayerIdRef.current;
+          const activeLatest = latestSnapshot ?? snapshot;
           const canPredictTank =
             snapshot.mode === 'tank' &&
             snapshot.phase === 'playing' &&
             !snapshot.roundBanner &&
+            activeLatest.phase === 'playing' &&
+            !activeLatest.roundBanner &&
             Boolean(localId);
 
-          if (!canPredictTank) {
+          const clearTankPrediction = () => {
             predictedTankRef.current = null;
+            pendingTankInputsRef.current = [];
+            lastAckedSeqRef.current = 0;
+            lastReconciledTickRef.current = -1;
+            wasRotatingRef.current = false;
+            knockbackSpinActiveUntilMsRef.current = 0;
+            inputManager.setPredictedTankAngle(undefined);
+          };
+
+          if (!canPredictTank) {
+            clearTankPrediction();
           } else {
-            const serverTank = snapshot.entities.find(
+            const serverTank = activeLatest.entities.find(
               (e) => e.kind === 'tank' && (e.id === localId || e.ownerId === localId)
             );
 
             if (!serverTank || serverTank.hp === 0) {
-              predictedTankRef.current = null;
+              clearTankPrediction();
             } else {
-              const targetMapId = mapKey ?? undefined;
+              const targetMapId = activeLatest.mapId ?? mapKey ?? undefined;
               if (!predictedTankRef.current || predictedTankRef.current.mapId !== targetMapId) {
                 predictedTankRef.current = {
                   x: serverTank.x,
@@ -309,58 +577,141 @@ export function GameCanvas({
                   angle: serverTank.angle,
                   mapId: targetMapId,
                 };
+                pendingTankInputsRef.current = [];
+                lastAckedSeqRef.current = serverTank.lastInputSeq ?? 0;
+                lastReconciledTickRef.current = activeLatest.tick;
+                lastRotateActiveMsRef.current = nowMs;
+                wasRotatingRef.current = false;
+                knockbackSpinActiveUntilMsRef.current = 0;
+                inputManager.setPredictedTankAngle(serverTank.angle);
               } else {
                 const pred = predictedTankRef.current;
+                const obstacles = getTankObstaclesForMap(targetMapId);
                 const { moveX, moveY } = inputManager.getCurrentTankInput();
+                const isRotating = Math.abs(moveX) > TANK_CONFIG.inputDeadzone;
 
-                if (Math.abs(moveX) > TANK_CONFIG.inputDeadzone) {
+                if (isRotating) {
                   pred.angle = normalizeAngle(
                     pred.angle + moveX * TANK_CONFIG.turnRateRadPerSec * dtSec
                   );
+                  lastRotateActiveMsRef.current = nowMs;
                 }
 
-                let targetDriveVx = 0;
-                let targetDriveVy = 0;
-                if (moveY > TANK_CONFIG.inputDeadzone) {
-                  const spd = moveY * TANK_CONFIG.forwardSpeed;
-                  targetDriveVx = Math.cos(pred.angle) * spd;
-                  targetDriveVy = Math.sin(pred.angle) * spd;
-                } else if (moveY < -TANK_CONFIG.inputDeadzone) {
-                  const spd = moveY * TANK_CONFIG.reverseSpeed;
-                  targetDriveVx = Math.cos(pred.angle) * spd;
-                  targetDriveVy = Math.sin(pred.angle) * spd;
+                const latestTickAdvanced = activeLatest.tick !== lastReconciledTickRef.current;
+                const hasBounceKnockback =
+                  latestTickAdvanced &&
+                  activeLatest.events.some(
+                    (ev) => ev.type === 'bounce' && ev.ownerId === localId
+                  );
+                if (hasBounceKnockback) {
+                  knockbackSpinActiveUntilMsRef.current = nowMs + 220;
                 }
 
-                const frameSteps = dtSec * 60;
-                const stepBlend = 1 - Math.pow(1 - TANK_CONFIG.velocityBlend, frameSteps);
-                const airDamp = Math.pow(0.85, frameSteps);
-                const driveVx = (pred.vx + (targetDriveVx - pred.vx) * stepBlend) * airDamp;
-                const driveVy = (pred.vy + (targetDriveVy - pred.vy) * stepBlend) * airDamp;
+                if (!isRotating && nowMs < knockbackSpinActiveUntilMsRef.current) {
+                  const kbAlpha = 1 - Math.exp(-14 * dtSec);
+                  pred.angle = normalizeAngle(lerpAngle(pred.angle, serverTank.angle, kbAlpha));
+                } else if (
+                  !isRotating &&
+                  nowMs - lastRotateActiveMsRef.current > 450 &&
+                  (serverTank.lastInputSeq ?? 0) >= inputManager.getCurrentSeq()
+                ) {
+                  const angleDiff = normalizeAngle(serverTank.angle - pred.angle);
+                  if (Math.abs(angleDiff) > 0.12) {
+                    const settleAlpha = 1 - Math.exp(-5 * dtSec);
+                    pred.angle = normalizeAngle(
+                      lerpAngle(pred.angle, serverTank.angle, settleAlpha)
+                    );
+                  }
+                }
 
-                pred.vx = Math.abs(driveVx) < 0.02 && targetDriveVx === 0 ? 0 : driveVx;
-                pred.vy = Math.abs(driveVy) < 0.02 && targetDriveVy === 0 ? 0 : driveVy;
-                pred.x += pred.vx * frameSteps;
-                pred.y += pred.vy * frameSteps;
+                inputManager.setPredictedTankAngle(pred.angle);
+                if (wasRotatingRef.current && !isRotating) {
+                  inputManager.flushTankAngle();
+                }
+                wasRotatingRef.current = isRotating;
 
-                const errX = serverTank.x - pred.x;
-                const errY = serverTank.y - pred.y;
-                const errDist = Math.hypot(errX, errY);
+                const stepped = stepPredictedTankMotion(
+                  pred.x,
+                  pred.y,
+                  pred.vx,
+                  pred.vy,
+                  pred.angle,
+                  moveY,
+                  dtSec,
+                  obstacles
+                );
+                pred.x = stepped.x;
+                pred.y = stepped.y;
+                pred.vx = stepped.vx;
+                pred.vy = stepped.vy;
 
-                if (errDist > 55) {
-                  pred.x = serverTank.x;
-                  pred.y = serverTank.y;
-                  pred.vx = serverTank.vx;
-                  pred.vy = serverTank.vy;
-                  pred.angle = serverTank.angle;
-                } else {
-                  const angleRate = Math.abs(moveX) > 0.1 ? 3.5 : 12;
-                  const angleAlpha = 1 - Math.exp(-angleRate * dtSec);
-                  pred.angle = normalizeAngle(lerpAngle(pred.angle, serverTank.angle, angleAlpha));
+                const currentSeq = inputManager.getCurrentSeq();
+                pendingTankInputsRef.current.push({
+                  seq: currentSeq,
+                  moveX,
+                  moveY,
+                  angle: pred.angle,
+                  dtSec,
+                });
+                if (pendingTankInputsRef.current.length > 60) {
+                  pendingTankInputsRef.current.shift();
+                }
 
-                  const posRate = Math.abs(moveY) > TANK_CONFIG.inputDeadzone ? 8 : 14;
-                  const posAlpha = 1 - Math.exp(-posRate * dtSec);
-                  pred.x += errX * posAlpha;
-                  pred.y += errY * posAlpha;
+                if (latestTickAdvanced) {
+                  lastReconciledTickRef.current = activeLatest.tick;
+                  if (serverTank.lastInputSeq !== undefined) {
+                    const ackSeq = serverTank.lastInputSeq;
+                    lastAckedSeqRef.current = ackSeq;
+                    pendingTankInputsRef.current = pendingTankInputsRef.current.filter(
+                      (entry) => entry.seq > ackSeq
+                    );
+
+                    let reconX = serverTank.x;
+                    let reconY = serverTank.y;
+                    let reconVx = serverTank.vx;
+                    let reconVy = serverTank.vy;
+                    for (const entry of pendingTankInputsRef.current) {
+                      const sim = stepPredictedTankMotion(
+                        reconX,
+                        reconY,
+                        reconVx,
+                        reconVy,
+                        entry.angle,
+                        entry.moveY,
+                        entry.dtSec,
+                        obstacles
+                      );
+                      reconX = sim.x;
+                      reconY = sim.y;
+                      reconVx = sim.vx;
+                      reconVy = sim.vy;
+                    }
+
+                    const errX = reconX - pred.x;
+                    const errY = reconY - pred.y;
+                    const errDist = Math.hypot(errX, errY);
+
+                    if (errDist > 85) {
+                      pred.x = reconX;
+                      pred.y = reconY;
+                      pred.vx = reconVx;
+                      pred.vy = reconVy;
+                      pred.angle = serverTank.angle;
+                      inputManager.setPredictedTankAngle(pred.angle);
+                    } else if (errDist > 1.5) {
+                      const posAlpha = 1 - Math.exp(-10 * dtSec);
+                      const clamped = resolveTankPositionAndVelocity(
+                        pred.x + errX * posAlpha,
+                        pred.y + errY * posAlpha,
+                        pred.vx,
+                        pred.vy,
+                        TANK_CONFIG.radius,
+                        obstacles
+                      );
+                      pred.x = clamped.x;
+                      pred.y = clamped.y;
+                    }
+                  }
                 }
               }
 
@@ -390,6 +741,12 @@ export function GameCanvas({
           ctx.restore();
         } else {
           predictedTankRef.current = null;
+          pendingTankInputsRef.current = [];
+          lastAckedSeqRef.current = 0;
+          lastReconciledTickRef.current = -1;
+          wasRotatingRef.current = false;
+          knockbackSpinActiveUntilMsRef.current = 0;
+          inputManager.setPredictedTankAngle(undefined);
           isSoccerPlayableRef.current = false;
           soundEngine.updateEngineHum('tank', false, 0);
           ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);

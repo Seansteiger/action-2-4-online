@@ -25,6 +25,7 @@ export interface PlayerInput {
    */
   moveY: number;
   action: boolean;
+  desiredAngle?: number;
   aimAngle?: number;
   aimPower?: number;
   flickAngle?: number;
@@ -92,6 +93,7 @@ export interface EntityState {
   aimAngle?: number;
   aimPower?: number;
   trail?: Vec2[];
+  lastInputSeq?: number;
 }
 
 export type GameEventType =

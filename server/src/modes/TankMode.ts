@@ -70,6 +70,7 @@ interface TankState {
   knockbackVy: number;
   knockbackSpinRemaining: number;
   score: number;
+  lastProcessedSeq: number;
   input: PlayerInput;
 }
 
@@ -465,6 +466,7 @@ export class TankMode implements IGameMode {
         knockbackVy: 0,
         knockbackSpinRemaining: 0,
         score: 0,
+        lastProcessedSeq: 0,
         input: { seq: 0, moveX: 0, moveY: 0, action: false },
       });
     }
@@ -484,7 +486,13 @@ export class TankMode implements IGameMode {
       tank.knockbackVy = 0;
       tank.knockbackSpinRemaining = 0;
       tank.angle = spawn.angle;
-      tank.input = { seq: 0, moveX: 0, moveY: 0, action: false };
+      tank.input = {
+        seq: tank.lastProcessedSeq,
+        moveX: 0,
+        moveY: 0,
+        action: false,
+        desiredAngle: undefined,
+      };
       Matter.Body.setPosition(tank.body, { x: spawn.x, y: spawn.y });
       Matter.Body.setVelocity(tank.body, { x: 0, y: 0 });
       Matter.Body.setAngle(tank.body, spawn.angle);
@@ -530,6 +538,7 @@ export class TankMode implements IGameMode {
       Math.abs(cross) > 2.0 ? Math.sign(cross) : Math.sin(relAngle) >= 0 ? 1 : -1;
     const spinAmount = 0.24 + Math.min(0.22, Math.abs(cross) * 0.012);
     tank.knockbackSpinRemaining += spinDir * spinAmount;
+    tank.input.desiredAngle = undefined;
 
     this.stepEvents.push({
       type: 'bounce',
@@ -605,11 +614,19 @@ export class TankMode implements IGameMode {
   applyInput(playerId: string, input: PlayerInput): void {
     const tank = this.tanks.get(playerId);
     if (!tank) return;
+    const seq = Number.isFinite(input.seq) ? input.seq : 0;
+    if (seq >= tank.lastProcessedSeq) {
+      tank.lastProcessedSeq = seq;
+    }
     tank.input = {
-      seq: Number.isFinite(input.seq) ? input.seq : 0,
+      seq,
       moveX: clampInput(input.moveX),
       moveY: clampInput(input.moveY),
       action: Boolean(input.action),
+      desiredAngle:
+        typeof input.desiredAngle === 'number' && Number.isFinite(input.desiredAngle)
+          ? normalizeAngle(input.desiredAngle)
+          : undefined,
     };
   }
 
@@ -811,7 +828,15 @@ export class TankMode implements IGameMode {
       const turn = clampInput(tank.input.moveX);
       const throttle = clampInput(tank.input.moveY);
 
-      if (Math.abs(turn) > TANK_CONFIG.inputDeadzone) {
+      if (Math.abs(tank.knockbackSpinRemaining) <= 0.002 && tank.input.desiredAngle !== undefined) {
+        const diff = normalizeAngle(tank.input.desiredAngle - tank.angle);
+        const maxStep = TANK_CONFIG.turnRateRadPerSec * dtSec;
+        if (Math.abs(diff) <= maxStep) {
+          tank.angle = tank.input.desiredAngle;
+        } else {
+          tank.angle = normalizeAngle(tank.angle + Math.sign(diff) * maxStep);
+        }
+      } else if (Math.abs(turn) > TANK_CONFIG.inputDeadzone) {
         tank.angle = normalizeAngle(
           tank.angle + turn * TANK_CONFIG.turnRateRadPerSec * dtSec
         );
@@ -908,6 +933,7 @@ export class TankMode implements IGameMode {
         team: tank.player.team,
         hp: tank.alive ? 1 : 0,
         reloadPct,
+        lastInputSeq: tank.lastProcessedSeq,
       });
     }
 

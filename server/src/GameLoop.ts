@@ -245,6 +245,10 @@ export class GameLoop {
       moveX: clampAxis(input.moveX),
       moveY: clampAxis(input.moveY),
       action: Boolean(input.action),
+      desiredAngle:
+        typeof input.desiredAngle === 'number' && Number.isFinite(input.desiredAngle)
+          ? input.desiredAngle
+          : undefined,
       aimAngle:
         typeof input.aimAngle === 'number' && Number.isFinite(input.aimAngle)
           ? input.aimAngle

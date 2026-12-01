@@ -1,0 +1,156 @@
+import { useEffect } from 'react';
+
+export interface SettingsModalProps {
+  open: boolean;
+  onClose: () => void;
+  muted: boolean;
+  onToggleMute: () => void;
+  showTouchControls: boolean;
+  onToggleTouchControls: () => void;
+  onOpenCustomizeControls: () => void;
+  showControlsOption?: boolean;
+}
+
+export function SettingsModal({
+  open,
+  onClose,
+  muted,
+  onToggleMute,
+  showTouchControls,
+  onToggleTouchControls,
+  onOpenCustomizeControls,
+  showControlsOption = true,
+}: SettingsModalProps): JSX.Element | null {
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
+
+  if (!open) {
+    return null;
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#181715]/80 p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+        onClick={(event) => event.stopPropagation()}
+        className="animate-modal-enter max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] sm:p-5"
+      >
+        <div className="flex items-center justify-between pb-4">
+          <h2
+            id="settings-modal-title"
+            className="text-lg font-bold text-[#F5F5F4]"
+          >
+            Settings
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-[12px] bg-[#2C2925] text-lg leading-none text-[#A8A29E] transition-[transform,background-color] duration-150 hover:bg-[#3A3631] hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="flex flex-col divide-y divide-[#3A3631] border-t border-[#3A3631]">
+          <div className="flex items-center justify-between gap-3 py-4">
+            <div className="flex items-center gap-2.5 text-sm font-semibold text-[#F5F5F4]">
+              {muted ? (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  aria-hidden="true"
+                  className="h-4 w-4 text-[#A8A29E]"
+                >
+                  <path d="M11 5L6 9H2v6h4l5 4V5z" strokeLinejoin="round" />
+                  <path d="M22 9l-6 6M16 9l6 6" strokeLinecap="round" />
+                </svg>
+              ) : (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  aria-hidden="true"
+                  className="h-4 w-4 text-[#D97706]"
+                >
+                  <path d="M11 5L6 9H2v6h4l5 4V5z" strokeLinejoin="round" />
+                  <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" strokeLinecap="round" />
+                </svg>
+              )}
+              <span>Sound</span>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!muted}
+              onClick={onToggleMute}
+              className={`min-w-[68px] rounded-[12px] px-3.5 py-1.5 text-xs font-bold transition-[transform,background-color] duration-150 active:scale-[0.98] cursor-pointer ${
+                !muted
+                  ? 'bg-[#D97706] text-[#181715] hover:bg-[#B45309]'
+                  : 'bg-[#2C2925] text-[#A8A29E] hover:bg-[#3A3631] hover:text-[#F5F5F4]'
+              }`}
+            >
+              {!muted ? 'On' : 'Off'}
+            </button>
+          </div>
+
+          {showControlsOption && (
+            <div className="flex flex-col gap-3 pt-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm font-semibold text-[#F5F5F4]">
+                  Touch Controls
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={onOpenCustomizeControls}
+                className="w-full rounded-[12px] bg-[#D97706] px-4 py-2.5 text-sm font-bold text-[#181715] transition-[transform,background-color] duration-150 hover:bg-[#B45309] active:scale-[0.98] cursor-pointer"
+              >
+                Customize Layout
+              </button>
+
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <span className="text-sm font-medium text-[#A8A29E]">
+                  Always Show on Screen
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showTouchControls}
+                  onClick={onToggleTouchControls}
+                  className={`min-w-[68px] rounded-[12px] px-3.5 py-1.5 text-xs font-bold transition-[transform,background-color] duration-150 active:scale-[0.98] cursor-pointer ${
+                    showTouchControls
+                      ? 'bg-[#D97706] text-[#181715] hover:bg-[#B45309]'
+                      : 'bg-[#2C2925] text-[#A8A29E] hover:bg-[#3A3631] hover:text-[#F5F5F4]'
+                  }`}
+                >
+                  {showTouchControls ? 'On' : 'Off'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

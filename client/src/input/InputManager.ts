@@ -43,6 +43,13 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+function normalizeAngle(angle: number): number {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 function isTextInputActive(): boolean {
   const active = document.activeElement;
   if (!active) {
@@ -76,6 +83,7 @@ export class InputManager {
   private lastSentMoveX = 0;
   private lastSentMoveY = 0;
   private lastSentAction = false;
+  private predictedTankAngle: number | undefined = undefined;
 
   private soccerAimAngle: number | undefined = undefined;
   private soccerAimPower = 0;
@@ -131,6 +139,7 @@ export class InputManager {
     this.lastSentMoveX = 0;
     this.lastSentMoveY = 0;
     this.lastSentAction = false;
+    this.predictedTankAngle = undefined;
     this.resetTransientInputs();
   }
 
@@ -140,6 +149,7 @@ export class InputManager {
       return;
     }
     this.mode = mode;
+    this.predictedTankAngle = undefined;
     this.resetTransientInputs();
     this.syncDefaultAimFromSocket();
   }
@@ -189,6 +199,25 @@ export class InputManager {
   setVirtualAction(active: boolean): void {
     this.virtualAction = Boolean(active);
     this.flushIfInputChanged();
+  }
+
+  setPredictedTankAngle(angle: number | undefined): void {
+    if (angle === undefined || !Number.isFinite(angle)) {
+      this.predictedTankAngle = undefined;
+      return;
+    }
+    this.predictedTankAngle = normalizeAngle(angle);
+  }
+
+  getCurrentSeq(): number {
+    return this.seq;
+  }
+
+  flushTankAngle(): void {
+    if (!this.running || this.mode !== 'tank') {
+      return;
+    }
+    this.emitInput();
   }
 
   /** Stores live slingshot aim preview for 60 FPS rendering and 30 Hz server sync. */
@@ -271,6 +300,9 @@ export class InputManager {
         moveX,
         moveY,
         action: kb.action || this.virtualAction,
+        ...(this.predictedTankAngle !== undefined
+          ? { desiredAngle: this.predictedTankAngle }
+          : {}),
       };
     }
 
@@ -417,6 +449,7 @@ export class InputManager {
     this.kbChargeStartedAt = 0;
     this.hasManualKbAim = false;
     this.lastKbAimAngle = this.defaultKbAimAngle;
+    this.predictedTankAngle = undefined;
   }
 
   private flushIfInputChanged(): void {

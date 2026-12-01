@@ -412,6 +412,11 @@ export class SocketClient {
     this.hasClockOffset = false;
   }
 
+  getLatestSnapshot(): GameSnapshot | null {
+    const len = this.snapshotBuffer.length;
+    return len > 0 ? this.snapshotBuffer[len - 1] : null;
+  }
+
   private pushSnapshot(snapshot: GameSnapshot): void {
     const serverTime = snapshot.serverTime ?? snapshot.timestamp;
     const sampleOffset = Date.now() - serverTime;

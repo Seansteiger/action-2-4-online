@@ -628,6 +628,72 @@ function testTankBotNavigation(): void {
   console.log('[PASS] Tank Bot Navigation: > 80px displacement over 5s on rocks, fortress, spiral');
 }
 
+function testTankDesiredAngleAndSeq(): void {
+  const tankMode = new TankMode();
+  tankMode.init(makePlayers(2), makeTankSettings({ tankMap: 'rocks' }));
+
+  const initial = tankMode.getTankDebug('p1');
+  assert.ok(initial, 'p1 tank should exist');
+
+  const dtSec = PHYSICS_TICK_MS / 1000;
+  const maxStep = TANK_CONFIG.turnRateRadPerSec * dtSec;
+
+  // 1. Anti-cheat: sending desiredAngle 180° away must turn strictly at turnRateRadPerSec (no 1-tick snap)
+  const oppositeAngle = Math.atan2(
+    Math.sin(initial.angle + Math.PI),
+    Math.cos(initial.angle + Math.PI)
+  );
+  tankMode.applyInput('p1', {
+    seq: 42,
+    moveX: 1,
+    moveY: 0,
+    action: false,
+    desiredAngle: oppositeAngle,
+  });
+  tankMode.step(PHYSICS_TICK_MS);
+
+  const afterOneTick = tankMode.getTankDebug('p1');
+  assert.ok(afterOneTick);
+  const oneTickDelta = Math.abs(shortestAngleDiff(afterOneTick.angle, initial.angle));
+  assert.ok(
+    oneTickDelta <= maxStep + 1e-6 && oneTickDelta >= maxStep * 0.9,
+    `Expected desiredAngle turn capped to maxStep=${maxStep.toFixed(4)}, got ${oneTickDelta.toFixed(4)}`
+  );
+
+  // 2. Snapshot emits lastInputSeq on tank entity
+  const snap = tankMode.getSnapshot(1, 'playing', 0);
+  const p1Entity = snap.entities.find((e) => e.kind === 'tank' && e.id === 'p1');
+  assert.equal(p1Entity?.lastInputSeq, 42, 'Tank snapshot entity must include lastInputSeq');
+
+  // 3. Tank stops dead at desiredAngle with 0 overshoot even across multiple ticks with moveX=1
+  const targetAngle = Math.atan2(
+    Math.sin(afterOneTick.angle + maxStep * 2.5),
+    Math.cos(afterOneTick.angle + maxStep * 2.5)
+  );
+  tankMode.applyInput('p1', {
+    seq: 43,
+    moveX: 1,
+    moveY: 0,
+    action: false,
+    desiredAngle: targetAngle,
+  });
+
+  for (let i = 0; i < 8; i++) {
+    tankMode.step(PHYSICS_TICK_MS);
+  }
+
+  const afterStop = tankMode.getTankDebug('p1');
+  assert.ok(afterStop);
+  const residualDiff = Math.abs(shortestAngleDiff(afterStop.angle, targetAngle));
+  assert.ok(
+    residualDiff < 1e-6,
+    `Tank must stop dead at desiredAngle with 0 overshoot, got residual=${residualDiff}`
+  );
+
+  tankMode.destroy();
+  console.log('[PASS] Tank Desired Angle & Seq: anti-cheat turn cap, 0 overshoot stop, lastInputSeq emitted');
+}
+
 testTankTreadControls();
 testBulletBounceAndDestroy();
 testReloadTimer();
@@ -639,4 +705,5 @@ testRaceBarriersAndSpawns();
 testSoccerGoalSizes();
 testTank2v2FriendlyFire();
 testTankBotNavigation();
+testTankDesiredAngleAndSeq();
 console.log('ALL VERIFICATION CHECKS PASSED');

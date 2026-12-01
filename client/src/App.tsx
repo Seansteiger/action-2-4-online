@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { TEAM_COLORS, type GameSnapshot, type RoomState } from '@action24/shared';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { TEAM_COLORS, type GameSnapshot, type RoomPhase, type RoomState } from '@action24/shared';
 import { inputManager } from './input/InputManager';
 import { MobileControls } from './input/MobileControls';
 import { socketClient } from './network/SocketClient';
@@ -7,6 +7,7 @@ import { GameCanvas } from './renderer/GameCanvas';
 import { soundEngine } from './renderer/SoundEngine';
 import { HudOverlay } from './ui/HudOverlay';
 import { LobbyScreen } from './ui/LobbyScreen';
+import { SettingsModal } from './ui/SettingsModal';
 import { VictoryModal } from './ui/VictoryModal';
 
 export default function App() {
@@ -19,7 +20,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [muted, setMuted] = useState<boolean>(soundEngine.isMuted());
   const [showTouchControls, setShowTouchControls] = useState<boolean>(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isCustomizingControls, setIsCustomizingControls] = useState<boolean>(false);
+  const prevPhaseRef = useRef<RoomPhase | undefined>(undefined);
 
   useEffect(() => {
     socketClient.connect();
@@ -44,6 +47,8 @@ export default function App() {
       setRoom(null);
       setSnapshot(null);
       setError(null);
+      setIsSettingsOpen(false);
+      setIsCustomizingControls(false);
     });
 
     const unsubSnap = socketClient.onSnapshot((nextSnapshot) => {
@@ -84,11 +89,22 @@ export default function App() {
   }, [activeMode]);
 
   useEffect(() => {
-    if (room && (room.phase === 'countdown' || room.phase === 'playing')) {
+    const phase = room?.phase;
+    const prevPhase = prevPhaseRef.current;
+    prevPhaseRef.current = phase;
+
+    if (phase === 'countdown' || phase === 'playing') {
       inputManager.start();
+      if (prevPhase === 'lobby' || prevPhase === undefined) {
+        setIsSettingsOpen(false);
+        setIsCustomizingControls(false);
+      }
     } else {
       inputManager.stop();
-      setIsCustomizingControls(false);
+      if (phase === 'gameover') {
+        setIsSettingsOpen(false);
+        setIsCustomizingControls(false);
+      }
     }
   }, [room?.phase]);
 
@@ -113,14 +129,17 @@ export default function App() {
     });
   }, []);
 
-  const handleToggleCustomizeControls = useCallback(() => {
-    setIsCustomizingControls((prev) => {
-      const next = !prev;
-      if (next) {
-        setShowTouchControls(true);
-      }
-      return next;
-    });
+  const handleOpenSettings = useCallback(() => {
+    setIsSettingsOpen(true);
+  }, []);
+
+  const handleCloseSettings = useCallback(() => {
+    setIsSettingsOpen(false);
+  }, []);
+
+  const handleOpenCustomizeControls = useCallback(() => {
+    setIsSettingsOpen(false);
+    setIsCustomizingControls(true);
   }, []);
 
   const handleCloseCustomizeControls = useCallback(() => {
@@ -137,6 +156,7 @@ export default function App() {
     setRoom(null);
     setSnapshot(null);
     setError(null);
+    setIsSettingsOpen(false);
     setIsCustomizingControls(false);
   }, []);
 
@@ -145,15 +165,39 @@ export default function App() {
   }, []);
 
   if (!room || room.phase === 'lobby') {
+    const previewControlMode = room?.mode === 'race' ? 'race' : 'tank';
     return (
-      <LobbyScreen
-        room={room}
-        localPlayerId={localPlayerId}
-        connected={connected}
-        error={error}
-        onClearError={handleClearError}
-        onLeaveRoom={handleLeaveRoom}
-      />
+      <div className="relative h-full w-full overflow-hidden bg-[#181715]">
+        <LobbyScreen
+          room={room}
+          localPlayerId={localPlayerId}
+          connected={connected}
+          error={error}
+          onClearError={handleClearError}
+          onOpenSettings={handleOpenSettings}
+          onLeaveRoom={handleLeaveRoom}
+        />
+
+        <SettingsModal
+          open={isSettingsOpen}
+          onClose={handleCloseSettings}
+          muted={muted}
+          onToggleMute={handleToggleMute}
+          showTouchControls={showTouchControls}
+          onToggleTouchControls={handleToggleTouchControls}
+          onOpenCustomizeControls={handleOpenCustomizeControls}
+          showControlsOption={!room || room.mode !== 'soccer'}
+        />
+
+        {isCustomizingControls && (
+          <MobileControls
+            mode={previewControlMode}
+            previewMode={true}
+            isCustomizing={true}
+            onCloseCustomize={handleCloseCustomizeControls}
+          />
+        )}
+      </div>
     );
   }
 
@@ -177,7 +221,7 @@ export default function App() {
   const localReloadPct = localTankEntity?.reloadPct ?? 1;
 
   return (
-    <main className="game-viewport relative w-screen h-[100dvh] bg-neutral-950 overflow-hidden select-none">
+    <main className="game-viewport relative w-screen h-[100dvh] bg-[#181715] overflow-hidden select-none">
       <GameCanvas
         players={room.players}
         localPlayerId={localPlayerId}
@@ -188,12 +232,7 @@ export default function App() {
         room={room}
         snapshot={snapshot}
         localPlayerId={localPlayerId}
-        muted={muted}
-        onToggleMute={handleToggleMute}
-        showTouchControls={showTouchControls}
-        onToggleTouchControls={handleToggleTouchControls}
-        isCustomizingControls={isCustomizingControls}
-        onToggleCustomizeControls={handleToggleCustomizeControls}
+        onOpenSettings={handleOpenSettings}
         onLeaveRoom={handleLeaveRoom}
       />
 
@@ -207,6 +246,17 @@ export default function App() {
           onCloseCustomize={handleCloseCustomizeControls}
         />
       )}
+
+      <SettingsModal
+        open={isSettingsOpen}
+        onClose={handleCloseSettings}
+        muted={muted}
+        onToggleMute={handleToggleMute}
+        showTouchControls={showTouchControls}
+        onToggleTouchControls={handleToggleTouchControls}
+        onOpenCustomizeControls={handleOpenCustomizeControls}
+        showControlsOption={activeMode !== 'soccer'}
+      />
 
       {activePhase === 'gameover' && snapshot && (
         <VictoryModal
