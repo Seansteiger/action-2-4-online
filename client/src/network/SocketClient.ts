@@ -15,7 +15,7 @@ import {
 export { lerpAngle };
 
 const MAX_SNAPSHOT_BUFFER = 10;
-const INTERPOLATION_DELAY_MS = 50;
+const INTERPOLATION_DELAY_MS = 35;
 const TELEPORT_SNAP_DIST_PX = 250;
 
 function clamp(v: number, min: number, max: number): number {

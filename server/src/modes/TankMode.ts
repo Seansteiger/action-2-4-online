@@ -885,56 +885,6 @@ export class TankMode implements IGameMode {
     const scores: Record<string, number> = {};
     const now = Date.now();
 
-    for (const wall of this.walls) {
-      if (wall.kind === 'aabb') {
-        entities.push({
-          id: wall.id,
-          kind: 'wall',
-          x: wall.x,
-          y: wall.y,
-          angle: 0,
-          vx: 0,
-          vy: 0,
-          width: wall.width,
-          height: wall.height,
-          shape: 'rect',
-          variant: wall.variant,
-        });
-      } else if (wall.kind === 'circle') {
-        entities.push({
-          id: wall.id,
-          kind: 'wall',
-          x: wall.x,
-          y: wall.y,
-          angle: 0,
-          vx: 0,
-          vy: 0,
-          radius: wall.radius,
-          shape: 'circle',
-          variant: wall.variant,
-        });
-      } else {
-        entities.push({
-          id: wall.id,
-          kind: 'wall',
-          x: wall.x,
-          y: wall.y,
-          angle: 0,
-          vx: 0,
-          vy: 0,
-          shape: wall.shape,
-          variant: wall.variant,
-          points: wall.points,
-          ax: wall.ax,
-          ay: wall.ay,
-          bx: wall.bx,
-          by: wall.by,
-          rA: wall.rA,
-          rB: wall.rB,
-        });
-      }
-    }
-
     for (const tank of this.tanks.values()) {
       scores[tank.player.id] = tank.score;
       const reloadPct =

@@ -73,6 +73,8 @@ export class InputManager {
   private virtualTankThrottle = 0;
   private virtualRaceSteer = 0;
   private virtualAction = false;
+  private lastSentMoveX = 0;
+  private lastSentMoveY = 0;
   private lastSentAction = false;
 
   private soccerAimAngle: number | undefined = undefined;
@@ -93,6 +95,8 @@ export class InputManager {
       return;
     }
     this.running = true;
+    this.lastSentMoveX = 0;
+    this.lastSentMoveY = 0;
     this.lastSentAction = false;
     this.syncDefaultAimFromSocket();
 
@@ -124,6 +128,9 @@ export class InputManager {
     this.pressedKeys.clear();
     this.hasExplicitDefaultAim = false;
     this.defaultKbAimAngle = 0;
+    this.lastSentMoveX = 0;
+    this.lastSentMoveY = 0;
+    this.lastSentAction = false;
     this.resetTransientInputs();
   }
 
@@ -161,25 +168,27 @@ export class InputManager {
     }
     this.virtualStickX = clampedX;
     this.virtualStickY = clampedY;
+    this.flushIfInputChanged();
   }
 
   setTankTurn(val: number): void {
     this.virtualTankTurn = clamp(val, -1, 1);
+    this.flushIfInputChanged();
   }
 
   setTankThrottle(val: number): void {
     this.virtualTankThrottle = clamp(val, -1, 1);
+    this.flushIfInputChanged();
   }
 
   setRaceSteer(val: number): void {
     this.virtualRaceSteer = clamp(val, -1, 1);
+    this.flushIfInputChanged();
   }
 
   setVirtualAction(active: boolean): void {
     this.virtualAction = Boolean(active);
-    if (this.running && this.virtualAction && !this.lastSentAction) {
-      this.emitInput();
-    }
+    this.flushIfInputChanged();
   }
 
   /** Stores live slingshot aim preview for 60 FPS rendering and 30 Hz server sync. */
@@ -239,17 +248,24 @@ export class InputManager {
     return { active: false, angle: 0, power: 0 };
   }
 
-  getCurrentInput(): Omit<PlayerInput, 'seq'> {
+  /** Returns current Tank rotation/throttle axes for zero-latency client-side prediction. */
+  getCurrentTankInput(): { moveX: number; moveY: number } {
     const kb = this.getKeyboardAxes();
+    const kbTurn = clamp(kb.x, -1, 1);
+    const kbThrottle = clamp(-kb.y, -1, 1);
+    const useVirtualTurn = Math.abs(this.virtualTankTurn) > 0.05;
+    const useVirtualThrottle = Math.abs(this.virtualTankThrottle) > 0.05;
 
+    return {
+      moveX: clamp(useVirtualTurn ? this.virtualTankTurn : kbTurn, -1, 1),
+      moveY: clamp(useVirtualThrottle ? this.virtualTankThrottle : kbThrottle, -1, 1),
+    };
+  }
+
+  getCurrentInput(): Omit<PlayerInput, 'seq'> {
     if (this.mode === 'tank') {
-      const kbTurn = clamp(kb.x, -1, 1);
-      const kbThrottle = clamp(-kb.y, -1, 1);
-      const useVirtualTurn = Math.abs(this.virtualTankTurn) > 0.05;
-      const useVirtualThrottle = Math.abs(this.virtualTankThrottle) > 0.05;
-
-      const moveX = clamp(useVirtualTurn ? this.virtualTankTurn : kbTurn, -1, 1);
-      const moveY = clamp(useVirtualThrottle ? this.virtualTankThrottle : kbThrottle, -1, 1);
+      const kb = this.getKeyboardAxes();
+      const { moveX, moveY } = this.getCurrentTankInput();
 
       return {
         moveX,
@@ -257,6 +273,8 @@ export class InputManager {
         action: kb.action || this.virtualAction,
       };
     }
+
+    const kb = this.getKeyboardAxes();
 
     if (this.mode === 'race') {
       const kbSteer = clamp(kb.x, -1, 1);
@@ -391,7 +409,6 @@ export class InputManager {
     this.virtualTankThrottle = 0;
     this.virtualRaceSteer = 0;
     this.virtualAction = false;
-    this.lastSentAction = false;
     this.soccerAimAngle = undefined;
     this.soccerAimPower = 0;
     this.pendingFlick = null;
@@ -402,8 +419,24 @@ export class InputManager {
     this.lastKbAimAngle = this.defaultKbAimAngle;
   }
 
-  private emitInput(): void {
+  private flushIfInputChanged(): void {
+    if (!this.running) {
+      return;
+    }
     const current = this.getCurrentInput();
+    if (
+      current.moveX !== this.lastSentMoveX ||
+      current.moveY !== this.lastSentMoveY ||
+      current.action !== this.lastSentAction
+    ) {
+      this.emitInput(current);
+    }
+  }
+
+  private emitInput(precomputed?: Omit<PlayerInput, 'seq'>): void {
+    const current = precomputed ?? this.getCurrentInput();
+    this.lastSentMoveX = current.moveX;
+    this.lastSentMoveY = current.moveY;
     this.lastSentAction = current.action;
     this.seq += 1;
     socketClient.sendInput({
@@ -442,13 +475,13 @@ export class InputManager {
         if (this.running) {
           this.emitInput();
         }
+        return;
       }
+      this.flushIfInputChanged();
       return;
     }
 
-    if (!wasDown && ACTION_KEYS.has(code) && this.running && !this.lastSentAction) {
-      this.emitInput();
-    }
+    this.flushIfInputChanged();
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
@@ -461,13 +494,17 @@ export class InputManager {
       if (ACTION_KEYS.has(code) && this.kbChargeActive && !this.hasAnyActionKeyPressed()) {
         this.updateKbCharge();
         this.triggerSoccerFlick(this.lastKbAimAngle, this.kbChargePower);
+        return;
       }
     }
+
+    this.flushIfInputChanged();
   };
 
   private handleBlur = (): void => {
     this.pressedKeys.clear();
     this.resetTransientInputs();
+    this.flushIfInputChanged();
   };
 }
 

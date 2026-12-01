@@ -306,6 +306,11 @@ function testAllSevenOriginalMapsAndTracks(): void {
       mode.step(PHYSICS_TICK_MS);
     }
     const snap = mode.getSnapshot(180, 'playing', 0);
+    assert.equal(
+      snap.entities.some((ent) => ent.kind === 'wall'),
+      false,
+      `${mapId}: tank snapshot must omit static wall entities`
+    );
     for (const ent of snap.entities) {
       assert.ok(Number.isFinite(ent.x) && Number.isFinite(ent.y), `${mapId}: non-finite entity coords`);
     }

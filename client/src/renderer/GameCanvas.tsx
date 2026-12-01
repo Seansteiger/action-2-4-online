@@ -2,6 +2,7 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } f
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
+  lerpAngle,
   TANK_CONFIG,
   type GameModeId,
   type GameSnapshot,
@@ -42,11 +43,27 @@ const SOCCER_DRAG_MIN_PX = 10;
 const SOCCER_DRAG_MAX_PX = 110;
 const SOCCER_FLICK_MIN_POWER = 0.08;
 
+interface PredictedTankState {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  mapId: string | undefined;
+}
+
+function normalizeAngle(angle: number): number {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 function computeFittedSize(containerW: number, containerH: number): CanvasViewportSize {
   const safeW = Math.max(1, containerW);
   const safeH = Math.max(1, containerH);
   const scale = Math.min(safeW / ARENA_WIDTH, safeH / ARENA_HEIGHT);
-  const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 3) : 1;
+  const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
 
   return {
     width: Math.max(1, Math.floor(ARENA_WIDTH * scale)),
@@ -65,6 +82,7 @@ export function GameCanvas({
   const particlesRef = useRef<ParticleSystem>(new ParticleSystem());
   const skidMarksRef = useRef<SkidMarkSystem>(new SkidMarkSystem());
   const soccerDragRef = useRef<SoccerDragState | null>(null);
+  const predictedTankRef = useRef<PredictedTankState | null>(null);
 
   const lastEventTickRef = useRef<number>(-1);
   const lastModeRef = useRef<GameModeId | null>(null);
@@ -87,7 +105,7 @@ export function GameCanvas({
   const [size, setSize] = useState<CanvasViewportSize>(() => ({
     width: ARENA_WIDTH,
     height: ARENA_HEIGHT,
-    dpr: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 3) : 1,
+    dpr: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1,
   }));
 
   useEffect(() => {
@@ -177,6 +195,7 @@ export function GameCanvas({
             if (isTickReset || hasRoundEnd || bannerCleared) {
               particlesRef.current.clear();
               skidMarksRef.current.clear();
+              predictedTankRef.current = null;
             }
 
             if (
@@ -261,9 +280,105 @@ export function GameCanvas({
 
           const localSoccerAim = isSoccerPlayable ? inputManager.getSoccerPreview() : undefined;
 
+          // Zero-latency client-side prediction for the local Tank during active play
+          let renderSnapshot = snapshot;
+          const localId = localPlayerIdRef.current;
+          const canPredictTank =
+            snapshot.mode === 'tank' &&
+            snapshot.phase === 'playing' &&
+            !snapshot.roundBanner &&
+            Boolean(localId);
+
+          if (!canPredictTank) {
+            predictedTankRef.current = null;
+          } else {
+            const serverTank = snapshot.entities.find(
+              (e) => e.kind === 'tank' && (e.id === localId || e.ownerId === localId)
+            );
+
+            if (!serverTank || serverTank.hp === 0) {
+              predictedTankRef.current = null;
+            } else {
+              const targetMapId = mapKey ?? undefined;
+              if (!predictedTankRef.current || predictedTankRef.current.mapId !== targetMapId) {
+                predictedTankRef.current = {
+                  x: serverTank.x,
+                  y: serverTank.y,
+                  vx: serverTank.vx,
+                  vy: serverTank.vy,
+                  angle: serverTank.angle,
+                  mapId: targetMapId,
+                };
+              } else {
+                const pred = predictedTankRef.current;
+                const { moveX, moveY } = inputManager.getCurrentTankInput();
+
+                if (Math.abs(moveX) > TANK_CONFIG.inputDeadzone) {
+                  pred.angle = normalizeAngle(
+                    pred.angle + moveX * TANK_CONFIG.turnRateRadPerSec * dtSec
+                  );
+                }
+
+                let targetDriveVx = 0;
+                let targetDriveVy = 0;
+                if (moveY > TANK_CONFIG.inputDeadzone) {
+                  const spd = moveY * TANK_CONFIG.forwardSpeed;
+                  targetDriveVx = Math.cos(pred.angle) * spd;
+                  targetDriveVy = Math.sin(pred.angle) * spd;
+                } else if (moveY < -TANK_CONFIG.inputDeadzone) {
+                  const spd = moveY * TANK_CONFIG.reverseSpeed;
+                  targetDriveVx = Math.cos(pred.angle) * spd;
+                  targetDriveVy = Math.sin(pred.angle) * spd;
+                }
+
+                const frameSteps = dtSec * 60;
+                const stepBlend = 1 - Math.pow(1 - TANK_CONFIG.velocityBlend, frameSteps);
+                const airDamp = Math.pow(0.85, frameSteps);
+                const driveVx = (pred.vx + (targetDriveVx - pred.vx) * stepBlend) * airDamp;
+                const driveVy = (pred.vy + (targetDriveVy - pred.vy) * stepBlend) * airDamp;
+
+                pred.vx = Math.abs(driveVx) < 0.02 && targetDriveVx === 0 ? 0 : driveVx;
+                pred.vy = Math.abs(driveVy) < 0.02 && targetDriveVy === 0 ? 0 : driveVy;
+                pred.x += pred.vx * frameSteps;
+                pred.y += pred.vy * frameSteps;
+
+                const errX = serverTank.x - pred.x;
+                const errY = serverTank.y - pred.y;
+                const errDist = Math.hypot(errX, errY);
+
+                if (errDist > 55) {
+                  pred.x = serverTank.x;
+                  pred.y = serverTank.y;
+                  pred.vx = serverTank.vx;
+                  pred.vy = serverTank.vy;
+                  pred.angle = serverTank.angle;
+                } else {
+                  const angleRate = Math.abs(moveX) > 0.1 ? 3.5 : 12;
+                  const angleAlpha = 1 - Math.exp(-angleRate * dtSec);
+                  pred.angle = normalizeAngle(lerpAngle(pred.angle, serverTank.angle, angleAlpha));
+
+                  const posRate = Math.abs(moveY) > TANK_CONFIG.inputDeadzone ? 8 : 14;
+                  const posAlpha = 1 - Math.exp(-posRate * dtSec);
+                  pred.x += errX * posAlpha;
+                  pred.y += errY * posAlpha;
+                }
+              }
+
+              const pred = predictedTankRef.current;
+              renderSnapshot = {
+                ...snapshot,
+                entities: snapshot.entities.map((ent) =>
+                  ent.kind === 'tank' && (ent.id === localId || ent.ownerId === localId)
+                    ? { ...ent, x: pred.x, y: pred.y, vx: pred.vx, vy: pred.vy, angle: pred.angle }
+                    : ent
+                ),
+              };
+            }
+          }
+
           drawArena(
             ctx,
-            snapshot,
+            renderSnapshot,
             localPlayerIdRef.current,
             playersRef.current,
             particlesRef.current,
@@ -274,6 +389,7 @@ export function GameCanvas({
           );
           ctx.restore();
         } else {
+          predictedTankRef.current = null;
           isSoccerPlayableRef.current = false;
           soundEngine.updateEngineHum('tank', false, 0);
           ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);

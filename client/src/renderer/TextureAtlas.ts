@@ -9,6 +9,7 @@ import {
   type RaceTrackId,
   type SoccerGoalSize,
   type TankMapId,
+  type TankVisualObstacle,
   type Vec2,
 } from '@action24/shared';
 
@@ -423,6 +424,12 @@ export class TextureAtlas {
     bctx.lineWidth = 10;
     bctx.strokeRect(5, 5, ARENA_WIDTH - 10, ARENA_HEIGHT - 10);
 
+    // Bake static 3-layer beveled obstacles once into the cached offscreen floor
+    const visualObstacles = TANK_MAPS[mapId]?.visualObstacles;
+    if (visualObstacles && visualObstacles.length > 0) {
+      drawTankVisualObstacles(bctx, visualObstacles, this);
+    }
+
     this.tankFloors.set(mapId, c);
     return c;
   }
@@ -705,5 +712,180 @@ export class TextureAtlas {
 
     this.raceFloors.set(trackId, c);
     return c;
+  }
+}
+
+export function tracePolyPath(
+  ctx: CanvasRenderingContext2D,
+  pts: ReadonlyArray<Vec2>,
+  dx = 0,
+  dy = 0
+): void {
+  if (pts.length === 0) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x + dx, pts[0].y + dy);
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(pts[i].x + dx, pts[i].y + dy);
+  }
+  ctx.closePath();
+}
+
+export function getPolygonBounds(pts: ReadonlyArray<Vec2>): {
+  cx: number;
+  cy: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+} {
+  let sx = 0;
+  let sy = 0;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    sx += p.x;
+    sy += p.y;
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const n = Math.max(1, pts.length);
+  return { cx: sx / n, cy: sy / n, minX, minY, maxX, maxY };
+}
+
+function traceRingPoints(
+  ctx: CanvasRenderingContext2D,
+  pts: ReadonlyArray<Vec2>,
+  offsetX = 0,
+  offsetY = 0
+): void {
+  if (pts.length === 0) return;
+  ctx.moveTo(pts[0].x + offsetX, pts[0].y + offsetY);
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(pts[i].x + offsetX, pts[i].y + offsetY);
+  }
+  ctx.closePath();
+}
+
+export function getObstaclePalette(
+  atlas: TextureAtlas,
+  variant: string
+): { fillStyle: string | CanvasPattern; borderStroke: string } {
+  if (variant === 'wood') {
+    return { fillStyle: atlas.woodPattern ?? '#7C5230', borderStroke: '#3B2310' };
+  }
+  if (variant === 'stone') {
+    return { fillStyle: atlas.concretePattern ?? '#6B7280', borderStroke: '#252A32' };
+  }
+  return { fillStyle: atlas.rockPattern ?? '#68625C', borderStroke: '#24201C' };
+}
+
+export function drawTankVisualObstacles(
+  ctx: CanvasRenderingContext2D,
+  obstacles: ReadonlyArray<TankVisualObstacle>,
+  atlas: TextureAtlas
+): void {
+  for (const obs of obstacles) {
+    if (obs.points.length < 3) continue;
+    const { fillStyle, borderStroke } = getObstaclePalette(atlas, obs.style);
+    const bounds = getPolygonBounds(obs.points);
+
+    const traceObstaclePath = (dx = 0, dy = 0) => {
+      ctx.beginPath();
+      traceRingPoints(ctx, obs.points, dx, dy);
+      if (obs.holes) {
+        for (const hole of obs.holes) {
+          traceRingPoints(ctx, hole, dx, dy);
+        }
+      }
+    };
+
+    ctx.save();
+
+    // Layer 1: Directional ground drop shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    traceObstaclePath(6, 8);
+    ctx.fill('evenodd');
+
+    // Layer 2: Stratified procedural rock / stone fill (zero internal seams across convex decompositions)
+    traceObstaclePath(0, 0);
+    ctx.fillStyle = fillStyle;
+    ctx.fill('evenodd');
+
+    // Layer 3: Clipped 3D lighting gradient, directional bevels & surface facets
+    ctx.save();
+    traceObstaclePath(0, 0);
+    ctx.clip('evenodd');
+
+    const lightGrad = ctx.createLinearGradient(bounds.minX, bounds.minY, bounds.maxX, bounds.maxY);
+    lightGrad.addColorStop(0, 'rgba(255, 250, 240, 0.18)');
+    lightGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0)');
+    lightGrad.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
+    ctx.fillStyle = lightGrad;
+    ctx.fillRect(
+      bounds.minX - 2,
+      bounds.minY - 2,
+      bounds.maxX - bounds.minX + 4,
+      bounds.maxY - bounds.minY + 4
+    );
+
+    // Top-left sunlit highlight rim & bottom-right shadow bevel
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(255, 248, 232, 0.30)';
+    ctx.lineWidth = 6;
+    traceObstaclePath(2.5, 2.5);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.44)';
+    ctx.lineWidth = 7;
+    traceObstaclePath(-2.5, -2.5);
+    ctx.stroke();
+
+    // Inner ridge/plateau facets ONLY for standalone interior obstacles
+    if (obs.isInterior && obs.style === 'stone') {
+      const plateau = obs.points.map((p) => ({
+        x: bounds.cx + (p.x - bounds.cx) * 0.78,
+        y: bounds.cy + (p.y - bounds.cy) * 0.78,
+      }));
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.20)';
+      ctx.lineWidth = 1.5;
+      tracePolyPath(ctx, plateau);
+      ctx.fill();
+      ctx.stroke();
+    } else if (obs.isInterior && obs.style === 'rock') {
+      const ridgeX = bounds.cx - (bounds.maxX - bounds.minX) * 0.05;
+      const ridgeY = bounds.cy - (bounds.maxY - bounds.minY) * 0.05;
+      const plateau = obs.points.map((p) => ({
+        x: ridgeX + (p.x - ridgeX) * 0.56,
+        y: ridgeY + (p.y - ridgeY) * 0.56,
+      }));
+      ctx.fillStyle = 'rgba(215, 206, 192, 0.11)';
+      tracePolyPath(ctx, plateau);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(38, 33, 28, 0.28)';
+      ctx.lineWidth = 1.3;
+      const step = Math.max(1, Math.floor(obs.points.length / 8));
+      for (let i = 0; i < obs.points.length; i += step) {
+        ctx.beginPath();
+        ctx.moveTo(obs.points[i].x, obs.points[i].y);
+        ctx.lineTo(plateau[i].x, plateau[i].y);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+
+    // Layer 4: Crisp charcoal silhouette outline around exterior & inner cliff contours
+    traceObstaclePath(0, 0);
+    ctx.strokeStyle = borderStroke;
+    ctx.lineWidth = 2.2;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    ctx.restore();
   }
 }

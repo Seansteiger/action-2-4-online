@@ -19,6 +19,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [muted, setMuted] = useState<boolean>(soundEngine.isMuted());
   const [showTouchControls, setShowTouchControls] = useState<boolean>(false);
+  const [isCustomizingControls, setIsCustomizingControls] = useState<boolean>(false);
 
   useEffect(() => {
     socketClient.connect();
@@ -87,8 +88,15 @@ export default function App() {
       inputManager.start();
     } else {
       inputManager.stop();
+      setIsCustomizingControls(false);
     }
   }, [room?.phase]);
+
+  useEffect(() => {
+    if (activeMode === 'soccer') {
+      setIsCustomizingControls(false);
+    }
+  }, [activeMode]);
 
   const handleToggleMute = useCallback(() => {
     soundEngine.unlock();
@@ -96,7 +104,27 @@ export default function App() {
   }, []);
 
   const handleToggleTouchControls = useCallback(() => {
-    setShowTouchControls((prev) => !prev);
+    setShowTouchControls((prev) => {
+      const next = !prev;
+      if (!next) {
+        setIsCustomizingControls(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleCustomizeControls = useCallback(() => {
+    setIsCustomizingControls((prev) => {
+      const next = !prev;
+      if (next) {
+        setShowTouchControls(true);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCloseCustomizeControls = useCallback(() => {
+    setIsCustomizingControls(false);
   }, []);
 
   const handleClearError = useCallback(() => {
@@ -109,6 +137,7 @@ export default function App() {
     setRoom(null);
     setSnapshot(null);
     setError(null);
+    setIsCustomizingControls(false);
   }, []);
 
   const handleRematch = useCallback(() => {
@@ -163,6 +192,8 @@ export default function App() {
         onToggleMute={handleToggleMute}
         showTouchControls={showTouchControls}
         onToggleTouchControls={handleToggleTouchControls}
+        isCustomizingControls={isCustomizingControls}
+        onToggleCustomizeControls={handleToggleCustomizeControls}
         onLeaveRoom={handleLeaveRoom}
       />
 
@@ -172,6 +203,8 @@ export default function App() {
           playerColor={playerColor}
           reloadPct={localReloadPct}
           forceShow={showTouchControls}
+          isCustomizing={isCustomizingControls}
+          onCloseCustomize={handleCloseCustomizeControls}
         />
       )}
 

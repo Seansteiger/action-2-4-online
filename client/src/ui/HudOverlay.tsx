@@ -19,6 +19,8 @@ export interface HudOverlayProps {
   onToggleMute: () => void;
   showTouchControls: boolean;
   onToggleTouchControls: () => void;
+  isCustomizingControls: boolean;
+  onToggleCustomizeControls: () => void;
   onLeaveRoom?: () => void;
 }
 
@@ -37,6 +39,8 @@ export function HudOverlay({
   onToggleMute,
   showTouchControls,
   onToggleTouchControls,
+  isCustomizingControls,
+  onToggleCustomizeControls,
   onLeaveRoom,
 }: HudOverlayProps): JSX.Element {
   const [hintDismissed, setHintDismissed] = useState(false);
@@ -361,6 +365,31 @@ export function HudOverlay({
                 }`}
               >
                 Touch Pad
+              </button>
+              <span className="h-4 w-px bg-white/15" />
+              <button
+                type="button"
+                onClick={onToggleCustomizeControls}
+                aria-pressed={isCustomizingControls}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold transition-[transform,background-color,color] duration-150 active:scale-[0.98] cursor-pointer ${
+                  isCustomizingControls
+                    ? 'bg-amber-500 text-stone-950 shadow-sm'
+                    : 'text-stone-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2.2}
+                  className="h-3.5 w-3.5"
+                  aria-hidden="true"
+                >
+                  <path d="M4 7h10M18 7h2M4 17h4M12 17h8" strokeLinecap="round" />
+                  <circle cx="16" cy="7" r="2" />
+                  <circle cx="10" cy="17" r="2" />
+                </svg>
+                <span>Customize</span>
               </button>
             </>
           )}
