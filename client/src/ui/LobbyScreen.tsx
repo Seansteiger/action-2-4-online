@@ -9,6 +9,7 @@ import {
   RACE_HANDLING_CONFIG,
   RACE_TRACKS,
   TANK_DEFAULT_SPEED,
+  TANK_DRIFT_CONFIG,
   TANK_MAPS,
   TANK_SPEED_OPTIONS,
   TEAM_COLORS,
@@ -17,9 +18,11 @@ import {
   type RaceTrackId,
   type RoomState,
   type SoccerGoalSize,
+  type TankDriftPreset,
   type TankMapId,
 } from '@action24/shared';
 import { socketClient } from '../network/SocketClient';
+import type { VoiceUiState } from '../network/VoiceChatManager';
 import { TankIcon } from './TankIcon';
 
 export interface LobbyScreenProps {
@@ -30,6 +33,11 @@ export interface LobbyScreenProps {
   onClearError: () => void;
   onOpenSettings: () => void;
   onLeaveRoom?: () => void;
+  voiceState?: VoiceUiState;
+  onJoinVoice?: () => void;
+  onLeaveVoice?: () => void;
+  onToggleVoiceMute?: () => void;
+  onClearVoiceError?: () => void;
 }
 
 const NAME_STORAGE_KEY = 'action24_player_name';
@@ -55,6 +63,7 @@ const RACE_TRACK_IDS: readonly RaceTrackId[] = [
   'serpent_circuit',
 ];
 const RACE_HANDLING_IDS: readonly RaceHandlingPreset[] = ['formula', 'balanced', 'rally'];
+const TANK_DRIFT_IDS: readonly TankDriftPreset[] = ['tight', 'classic', 'drift'];
 const SCORE_LIMIT_OPTIONS: readonly number[] = [5, 7];
 const SOCCER_GOAL_SIZE_OPTIONS: ReadonlyArray<{ value: SoccerGoalSize; label: string }> = [
   { value: 'big', label: 'Big' },
@@ -188,6 +197,65 @@ function SettingsIcon({ className }: { className?: string }): JSX.Element {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </svg>
+  );
+}
+
+function MicIcon({ className }: { className?: string }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+      <line x1="12" x2="12" y1="19" y2="22" />
+    </svg>
+  );
+}
+
+function MicOffIcon({ className }: { className?: string }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <line x1="2" x2="22" y1="2" y2="22" />
+      <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
+      <path d="M5 10v2a7 7 0 0 0 12 5" />
+      <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+      <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+      <line x1="12" x2="12" y1="19" y2="22" />
+    </svg>
+  );
+}
+
+function LeaveVoiceIcon({ className }: { className?: string }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
     </svg>
   );
 }
@@ -378,6 +446,11 @@ export function LobbyScreen({
   onClearError,
   onOpenSettings,
   onLeaveRoom,
+  voiceState,
+  onJoinVoice,
+  onLeaveVoice,
+  onToggleVoiceMute,
+  onClearVoiceError,
 }: LobbyScreenProps): JSX.Element {
   const [name, setName] = useState<string>(getInitialName);
   const [selectedColor, setSelectedColor] = useState<string>(getInitialColor);
@@ -616,8 +689,63 @@ export function LobbyScreen({
             </button>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             <ConnectionStatus connected={connected} />
+
+            {voiceState?.supported && (
+              !voiceState.joined ? (
+                <button
+                  type="button"
+                  disabled={voiceState.connecting}
+                  onClick={onJoinVoice}
+                  className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#3A3631] bg-[#22201D] px-3 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                >
+                  <MicIcon className="h-3.5 w-3.5 text-[#A8A29E]" />
+                  <span>{voiceState.connecting ? 'Joining' : 'Voice'}</span>
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={onToggleVoiceMute}
+                    aria-label={voiceState.micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                    className={`inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] cursor-pointer ${
+                      voiceState.micMuted
+                        ? 'border-red-800/70 bg-red-950/60 text-red-200 hover:bg-red-900/60'
+                        : 'border-[#3A3631] bg-[#2C2925] text-[#F5F5F4] hover:bg-[#3A3631]'
+                    }`}
+                  >
+                    {voiceState.micMuted ? (
+                      <MicOffIcon className="h-3.5 w-3.5 text-red-300" />
+                    ) : (
+                      <MicIcon
+                        className={`h-3.5 w-3.5 ${
+                          localPlayerId && voiceState.speakingIds.includes(localPlayerId)
+                            ? 'text-emerald-400'
+                            : 'text-[#F5F5F4]'
+                        }`}
+                      />
+                    )}
+                    <span>{voiceState.micMuted ? 'Muted' : 'Mic On'}</span>
+                    {!voiceState.micMuted &&
+                      localPlayerId &&
+                      voiceState.speakingIds.includes(localPlayerId) && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onLeaveVoice}
+                    aria-label="Leave voice chat"
+                    title="Leave voice"
+                    className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-[10px] border border-[#3A3631] bg-[#22201D] text-[#A8A29E] transition-[transform,background-color,color] duration-150 hover:bg-[#2C2925] hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer"
+                  >
+                    <LeaveVoiceIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )
+            )}
+
             <button
               type="button"
               onClick={onOpenSettings}
@@ -666,6 +794,24 @@ export function LobbyScreen({
 
         <ErrorBanner error={error} onClearError={onClearError} />
 
+        {voiceState?.error && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-[14px] border border-[#3A3631] bg-[#22201D] px-3.5 py-2 text-xs font-medium text-[#E7E5E4]"
+          >
+            <span>{voiceState.error}</span>
+            {onClearVoiceError && (
+              <button
+                type="button"
+                onClick={onClearVoiceError}
+                className="shrink-0 cursor-pointer rounded-[8px] px-2 py-0.5 text-[11px] font-semibold text-[#A8A29E] transition-[transform,background-color,color] duration-150 hover:bg-[#2C2925] hover:text-[#F5F5F4] active:scale-[0.98]"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Main 2-column desktop / 1-column mobile layout */}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-[5fr_7fr]">
           {/* Players Roster */}
@@ -707,6 +853,17 @@ export function LobbyScreen({
                     room.mode === 'tank' && settings.tankTeamMode
                       ? (TEAM_COLORS[player.team] ?? TEAM_COLORS[0])
                       : player.color;
+                  const voicePeer = voiceState?.peers.find((p) => p.playerId === player.id);
+                  const inVoice = isLocal
+                    ? Boolean(voiceState?.joined || voicePeer?.joined)
+                    : Boolean(voicePeer?.joined);
+                  const isVoiceMuted = isLocal
+                    ? Boolean(voiceState?.micMuted)
+                    : Boolean(voicePeer?.muted);
+                  const isSpeaking =
+                    inVoice &&
+                    !isVoiceMuted &&
+                    Boolean(voiceState?.speakingIds.includes(player.id));
 
                   return (
                     <div
@@ -745,7 +902,26 @@ export function LobbyScreen({
                         )}
                       </div>
 
-                      <div className="shrink-0">
+                      <div className="flex shrink-0 items-center gap-2">
+                        {inVoice && (
+                          isVoiceMuted ? (
+                            <MicOffIcon className="h-3.5 w-3.5 text-red-300/80" />
+                          ) : (
+                            <span
+                              title={isSpeaking ? 'Speaking' : 'In voice'}
+                              className="inline-flex items-center gap-1"
+                            >
+                              <MicIcon
+                                className={`h-3.5 w-3.5 ${
+                                  isSpeaking ? 'text-emerald-400' : 'text-[#A8A29E]'
+                                }`}
+                              />
+                              {isSpeaking && (
+                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                              )}
+                            </span>
+                          )
+                        )}
                         {isReady ? (
                           <svg
                             viewBox="0 0 20 20"
@@ -880,13 +1056,24 @@ export function LobbyScreen({
                   />
                 </div>
 
-                <div className="pt-3">
+                <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
                   <SettingPillGroup
                     label="Speed (Tanks & Bullets)"
                     options={TANK_SPEED_PILL_OPTIONS}
                     selectedValue={settings.tankSpeed ?? TANK_DEFAULT_SPEED}
                     isHost={isHost}
                     onSelect={(tankSpeed) => socketClient.updateSettings({ tankSpeed })}
+                  />
+
+                  <SettingPillGroup
+                    label="Drift"
+                    options={TANK_DRIFT_IDS.map((id) => ({
+                      value: id,
+                      label: TANK_DRIFT_CONFIG[id].label,
+                    }))}
+                    selectedValue={settings.tankDrift ?? 'classic'}
+                    isHost={isHost}
+                    onSelect={(tankDrift) => socketClient.updateSettings({ tankDrift })}
                   />
                 </div>
               </div>

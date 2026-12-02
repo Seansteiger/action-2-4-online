@@ -7,6 +7,7 @@ import {
   SOCKET_EVENTS,
   TANK_MAPS,
   TANK_SPEED_OPTIONS,
+  type ChatMessage,
   type GameModeId,
   type PlayerInfo,
   type PlayerInput,
@@ -15,8 +16,12 @@ import {
   type RoomSettings,
   type RoomState,
   type SoccerGoalSize,
+  type TankDriftPreset,
+  type TankEmoteId,
   type TankReloadMs,
   type TankSpeedMultiplier,
+  type VoicePeerState,
+  type VoiceSignalPayload,
 } from '@action24/shared';
 import { GameLoop, type TypedServer } from './GameLoop.js';
 
@@ -26,6 +31,12 @@ const VALID_MODES = new Set<GameModeId>(['tank', 'soccer', 'race']);
 const VALID_HANDLING = new Set<RaceHandlingPreset>(['formula', 'balanced', 'rally']);
 const VALID_RELOAD_MS = new Set<TankReloadMs>([2000, 4000, 5000]);
 const VALID_SOCCER_GOAL_SIZES = new Set<SoccerGoalSize>(['big', 'small']);
+const VALID_TANK_DRIFT = new Set<TankDriftPreset>(['tight', 'classic', 'drift']);
+const VALID_EMOTES = new Set<TankEmoteId>(['spin', 'hop', 'wave', 'salute']);
+const VALID_VOICE_SIGNAL_TYPES = new Set<VoiceSignalPayload['type']>(['offer', 'answer', 'ice']);
+const EMOTE_COOLDOWN_MS = 1000;
+const CHAT_COOLDOWN_MS = 900;
+const CHAT_MAX_LENGTH = 80;
 
 interface RoomRecord {
   code: string;
@@ -35,6 +46,9 @@ interface RoomRecord {
   settings: RoomSettings;
   players: PlayerInfo[];
   loop: GameLoop | null;
+  voicePeers: Map<string, VoicePeerState>;
+  lastEmoteAt: Map<string, number>;
+  lastChatAt: Map<string, number>;
 }
 
 function sanitizeName(raw: string, fallback: string): string {
@@ -101,6 +115,9 @@ export class RoomManager {
       settings: { ...DEFAULT_ROOM_SETTINGS },
       players: [hostPlayer],
       loop: null,
+      voicePeers: new Map(),
+      lastEmoteAt: new Map(),
+      lastChatAt: new Map(),
     };
 
     this.rooms.set(code, room);
@@ -179,6 +196,9 @@ export class RoomManager {
     this.socketToRoom.set(socketId, normalizedCode);
     this.io.sockets?.sockets?.get(socketId)?.join(normalizedCode);
     this.emitRoomState(room);
+    this.io.to(socketId).emit(SOCKET_EVENTS.VOICE_PEERS, {
+      peers: Array.from(room.voicePeers.values()),
+    });
   }
 
   leaveRoom(socketId: string): void {
@@ -288,6 +308,12 @@ export class RoomManager {
       if (matchedSpeed !== undefined) {
         next.tankSpeed = matchedSpeed as TankSpeedMultiplier;
       }
+    }
+    if (
+      typeof partial.tankDrift === 'string' &&
+      VALID_TANK_DRIFT.has(partial.tankDrift as TankDriftPreset)
+    ) {
+      next.tankDrift = partial.tankDrift as TankDriftPreset;
     }
     if (partial.soccerWinScore !== undefined) {
       next.soccerWinScore = clampInt(partial.soccerWinScore, 3, 15, next.soccerWinScore);
@@ -473,6 +499,10 @@ export class RoomManager {
     const player = room.players.find((p) => p.id === socketId);
     if (!player) return;
 
+    const voiceRemoved = room.voicePeers.delete(socketId);
+    room.lastEmoteAt.delete(socketId);
+    room.lastChatAt.delete(socketId);
+
     if (room.phase === 'lobby') {
       room.players = room.players.filter((p) => p.id !== socketId);
     } else {
@@ -495,12 +525,112 @@ export class RoomManager {
     }
 
     this.emitRoomState(room);
+
+    if (voiceRemoved) {
+      this.io.to(room.code).emit(SOCKET_EVENTS.VOICE_PEERS, {
+        peers: Array.from(room.voicePeers.values()),
+      });
+    }
   }
 
   applyInput(socketId: string, input: PlayerInput): void {
     const room = this.getRoomForSocket(socketId);
     if (!room || !room.loop) return;
     room.loop.applyInput(socketId, input);
+  }
+
+  triggerEmote(socketId: string, emote: unknown): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return;
+
+    if (typeof emote !== 'string' || !VALID_EMOTES.has(emote as TankEmoteId)) {
+      return;
+    }
+
+    const now = Date.now();
+    const last = room.lastEmoteAt.get(socketId) ?? 0;
+    if (now - last < EMOTE_COOLDOWN_MS) return;
+    room.lastEmoteAt.set(socketId, now);
+
+    this.io.to(room.code).emit(SOCKET_EVENTS.ROOM_EMOTE_EVENT, {
+      playerId: socketId,
+      emote: emote as TankEmoteId,
+      timestamp: now,
+    });
+  }
+
+  sendChat(socketId: string, rawText: unknown): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return;
+
+    const player = room.players.find((p) => p.id === socketId);
+    if (!player) return;
+
+    if (typeof rawText !== 'string') return;
+    const text = rawText
+      .replace(/[\r\n\t\x00-\x1F\x7F]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, CHAT_MAX_LENGTH)
+      .trim();
+    if (!text) return;
+
+    const now = Date.now();
+    const last = room.lastChatAt.get(socketId) ?? 0;
+    if (now - last < CHAT_COOLDOWN_MS) return;
+    room.lastChatAt.set(socketId, now);
+
+    const message: ChatMessage = {
+      id: `${now}-${Math.random().toString(36).slice(2, 7)}`,
+      playerId: player.id,
+      playerName: player.name,
+      playerColor: player.color,
+      text,
+      timestamp: now,
+    };
+
+    this.io.to(room.code).emit(SOCKET_EVENTS.ROOM_CHAT_MESSAGE, message);
+  }
+
+  setVoiceState(socketId: string, joined: boolean, muted: boolean): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return;
+
+    if (joined) {
+      room.voicePeers.set(socketId, {
+        playerId: socketId,
+        joined: true,
+        muted: Boolean(muted),
+      });
+    } else {
+      room.voicePeers.delete(socketId);
+    }
+
+    this.io.to(room.code).emit(SOCKET_EVENTS.VOICE_PEERS, {
+      peers: Array.from(room.voicePeers.values()),
+    });
+  }
+
+  relayVoiceSignal(socketId: string, targetId: string, signal: VoiceSignalPayload): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return;
+
+    if (
+      typeof targetId !== 'string' ||
+      targetId === socketId ||
+      this.socketToRoom.get(targetId) !== room.code
+    ) {
+      return;
+    }
+
+    if (!signal || typeof signal !== 'object' || !VALID_VOICE_SIGNAL_TYPES.has(signal.type)) {
+      return;
+    }
+
+    this.io.to(targetId).emit(SOCKET_EVENTS.VOICE_SIGNAL, {
+      fromId: socketId,
+      signal,
+    });
   }
 
   private getRoomForSocket(socketId: string): RoomRecord | undefined {

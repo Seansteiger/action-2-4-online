@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { TEAM_COLORS, type GameSnapshot, type RoomPhase, type RoomState } from '@action24/shared';
+import {
+  TEAM_COLORS,
+  type ChatMessage,
+  type GameSnapshot,
+  type RoomPhase,
+  type RoomState,
+  type TankEmoteId,
+} from '@action24/shared';
 import { inputManager } from './input/InputManager';
 import { MobileControls } from './input/MobileControls';
 import { socketClient } from './network/SocketClient';
+import { voiceChatManager, type VoiceUiState } from './network/VoiceChatManager';
 import { GameCanvas } from './renderer/GameCanvas';
 import { soundEngine } from './renderer/SoundEngine';
+import { ChatOverlay } from './ui/ChatOverlay';
 import { HudOverlay } from './ui/HudOverlay';
 import { LandscapeGate } from './ui/LandscapeGate';
 import { LobbyScreen } from './ui/LobbyScreen';
@@ -26,8 +35,19 @@ export default function App() {
   const [isCustomizingControls, setIsCustomizingControls] = useState<boolean>(false);
   const [showVictoryModal, setShowVictoryModal] = useState<boolean>(false);
   const [canSkipVictory, setCanSkipVictory] = useState<boolean>(false);
+  const [voiceState, setVoiceState] = useState<VoiceUiState>(() => voiceChatManager.getState());
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const chatTimersRef = useRef<Map<string, number>>(new Map());
   const prevPhaseRef = useRef<RoomPhase | undefined>(undefined);
   const isPortraitMobile = useIsPortraitMobile();
+
+  const clearChatMessages = useCallback(() => {
+    for (const timer of chatTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    chatTimersRef.current.clear();
+    setChatMessages([]);
+  }, []);
 
   useEffect(() => {
     socketClient.connect();
@@ -49,6 +69,8 @@ export default function App() {
 
     const unsubLeave = socketClient.onRoomLeave(() => {
       inputManager.stop();
+      voiceChatManager.leave();
+      clearChatMessages();
       setRoom(null);
       setSnapshot(null);
       setError(null);
@@ -70,6 +92,21 @@ export default function App() {
       setError(message);
     });
 
+    const unsubVoice = voiceChatManager.subscribe(setVoiceState);
+
+    const unsubChat = socketClient.onChat((msg) => {
+      setChatMessages((prev) => [...prev.filter((item) => item.id !== msg.id).slice(-3), msg]);
+      const existingTimer = chatTimersRef.current.get(msg.id);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+      const timer = window.setTimeout(() => {
+        chatTimersRef.current.delete(msg.id);
+        setChatMessages((prev) => prev.filter((item) => item.id !== msg.id));
+      }, 4500);
+      chatTimersRef.current.set(msg.id, timer);
+    });
+
     const unlockAudio = () => {
       soundEngine.unlock();
     };
@@ -82,12 +119,16 @@ export default function App() {
       unsubLeave();
       unsubSnap();
       unsubError();
+      unsubVoice();
+      unsubChat();
+      clearChatMessages();
+      voiceChatManager.leave();
       window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('keydown', unlockAudio);
       inputManager.stop();
       socketClient.disconnect();
     };
-  }, []);
+  }, [clearChatMessages]);
 
   const activeMode = snapshot?.mode ?? room?.mode ?? 'tank';
   const activePhase: RoomPhase =
@@ -200,6 +241,8 @@ export default function App() {
 
   const handleLeaveRoom = useCallback(() => {
     inputManager.stop();
+    voiceChatManager.leave();
+    clearChatMessages();
     socketClient.leaveRoom();
     setRoom(null);
     setSnapshot(null);
@@ -208,6 +251,30 @@ export default function App() {
     setIsCustomizingControls(false);
     setShowVictoryModal(false);
     setCanSkipVictory(false);
+  }, [clearChatMessages]);
+
+  const handleJoinVoice = useCallback(() => {
+    void voiceChatManager.join();
+  }, []);
+
+  const handleLeaveVoice = useCallback(() => {
+    voiceChatManager.leave();
+  }, []);
+
+  const handleToggleVoiceMute = useCallback(() => {
+    voiceChatManager.toggleMute();
+  }, []);
+
+  const handleClearVoiceError = useCallback(() => {
+    voiceChatManager.clearError();
+  }, []);
+
+  const handleSendChat = useCallback((text: string) => {
+    socketClient.sendChat(text);
+  }, []);
+
+  const handleTriggerEmote = useCallback((emote: TankEmoteId) => {
+    socketClient.sendEmote(emote);
   }, []);
 
   const handleRematch = useCallback(() => {
@@ -237,6 +304,11 @@ export default function App() {
           onClearError={handleClearError}
           onOpenSettings={handleOpenSettings}
           onLeaveRoom={handleLeaveRoom}
+          voiceState={voiceState}
+          onJoinVoice={handleJoinVoice}
+          onLeaveVoice={handleLeaveVoice}
+          onToggleVoiceMute={handleToggleVoiceMute}
+          onClearVoiceError={handleClearVoiceError}
         />
 
         <SettingsModal
@@ -287,6 +359,16 @@ export default function App() {
         )
       : undefined;
   const localReloadPct = localTankEntity?.reloadPct ?? 1;
+  const isSpectatingTank =
+    activeMode === 'tank' &&
+    activePhase === 'playing' &&
+    !snapshot?.roundBanner &&
+    Boolean(localTankEntity && localTankEntity.hp === 0);
+  const canEmote =
+    activeMode === 'tank' &&
+    activePhase === 'playing' &&
+    !snapshot?.roundBanner &&
+    Boolean(localTankEntity && (localTankEntity.hp ?? 1) > 0);
 
   return (
     <main className="game-viewport relative w-full h-[100dvh] bg-[#181715] overflow-hidden select-none">
@@ -302,9 +384,23 @@ export default function App() {
         localPlayerId={localPlayerId}
         onOpenSettings={handleOpenSettings}
         onLeaveRoom={handleLeaveRoom}
+        voiceState={voiceState}
+        onJoinVoice={handleJoinVoice}
+        onLeaveVoice={handleLeaveVoice}
+        onToggleVoiceMute={handleToggleVoiceMute}
+        canEmote={canEmote}
+        onTriggerEmote={handleTriggerEmote}
       />
 
       {activePhase !== 'gameover' && (
+        <ChatOverlay
+          messages={chatMessages}
+          canSend={isSpectatingTank}
+          onSend={handleSendChat}
+        />
+      )}
+
+      {activePhase !== 'gameover' && !isSpectatingTank && (
         <MobileControls
           mode={activeMode}
           playerColor={playerColor}

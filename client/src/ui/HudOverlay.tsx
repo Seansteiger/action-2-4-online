@@ -7,8 +7,10 @@ import {
   TEAM_COLORS,
   type GameSnapshot,
   type RoomState,
+  type TankEmoteId,
 } from '@action24/shared';
 import { socketClient } from '../network/SocketClient';
+import type { VoiceUiState } from '../network/VoiceChatManager';
 import { isFullscreenSupported, toggleFullscreen, useIsFullscreen } from '../utils/displayMode';
 
 export interface HudOverlayProps {
@@ -17,6 +19,60 @@ export interface HudOverlayProps {
   localPlayerId: string | null;
   onOpenSettings: () => void;
   onLeaveRoom?: () => void;
+  voiceState?: VoiceUiState;
+  onJoinVoice?: () => void;
+  onLeaveVoice?: () => void;
+  onToggleVoiceMute?: () => void;
+  canEmote?: boolean;
+  onTriggerEmote?: (emote: TankEmoteId) => void;
+}
+
+const EMOTE_OPTIONS: ReadonlyArray<{ id: TankEmoteId; label: string }> = [
+  { id: 'spin', label: 'Spin' },
+  { id: 'hop', label: 'Hop' },
+  { id: 'wave', label: 'Wave' },
+  { id: 'salute', label: 'Pop' },
+];
+
+function MicIcon({ className }: { className?: string }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+      <line x1="12" x2="12" y1="19" y2="22" />
+    </svg>
+  );
+}
+
+function MicOffIcon({ className }: { className?: string }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <line x1="2" x2="22" y1="2" y2="22" />
+      <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
+      <path d="M5 10v2a7 7 0 0 0 12 5" />
+      <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+      <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+      <line x1="12" x2="12" y1="19" y2="22" />
+    </svg>
+  );
 }
 
 function formatRoundsToGo(lap: number, totalLaps: number): string {
@@ -32,9 +88,16 @@ export function HudOverlay({
   localPlayerId,
   onOpenSettings,
   onLeaveRoom,
+  voiceState,
+  onJoinVoice,
+  onLeaveVoice,
+  onToggleVoiceMute,
+  canEmote = false,
+  onTriggerEmote,
 }: HudOverlayProps): JSX.Element {
   const [soccerHintDismissed, setSoccerHintDismissed] = useState(false);
   const [soccerHintExpired, setSoccerHintExpired] = useState(false);
+  const [emoteOpen, setEmoteOpen] = useState(false);
   const fullscreenActive = useIsFullscreen();
   const canFullscreen = isFullscreenSupported();
 
@@ -104,6 +167,18 @@ export function HudOverlay({
 
   const isGameOver = phase === 'gameover';
   const interactivePointerClass = isGameOver ? 'pointer-events-none' : 'pointer-events-auto';
+  const localSpeaking = Boolean(
+    localPlayerId &&
+      voiceState?.joined &&
+      !voiceState.micMuted &&
+      voiceState.speakingIds.includes(localPlayerId)
+  );
+
+  useEffect(() => {
+    if (!canEmote || isGameOver) {
+      setEmoteOpen(false);
+    }
+  }, [canEmote, isGameOver]);
 
   return (
     <div
@@ -124,7 +199,7 @@ export function HudOverlay({
           type="button"
           disabled={isGameOver}
           onClick={() => (onLeaveRoom ? onLeaveRoom() : socketClient.leaveRoom())}
-          className={`${interactivePointerClass} shrink-0 rounded-[10px] border border-[#3A3631] bg-[#181715]/85 px-2.5 py-1 text-xs font-bold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer sm:px-3 sm:py-1.5 [@media(max-height:500px)]:py-1`}
+          className={`${interactivePointerClass} shrink-0 rounded-[10px] border border-white/12 bg-[#181715]/42 px-2.5 py-1 text-xs font-bold text-[#F5F5F4]/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer sm:px-3 sm:py-1.5 [@media(max-height:500px)]:py-1`}
         >
           Exit
         </button>
@@ -135,11 +210,12 @@ export function HudOverlay({
               {sortedPlayers.map((player) => {
                 const kills = snapshot?.scores[player.id] ?? player.score ?? 0;
                 const isLocal = player.id === localPlayerId;
+                const isSpeaking = Boolean(voiceState?.speakingIds.includes(player.id));
                 return (
                   <div
                     key={player.id}
-                    className={`flex items-center gap-2 rounded-[10px] border bg-[#181715]/85 px-2.5 py-1 ${
-                      isLocal ? 'border-[#D97706]/80' : 'border-[#3A3631]'
+                    className={`flex items-center gap-2 rounded-[10px] border bg-[#181715]/40 px-2.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] ${
+                      isLocal ? 'border-[#D97706]/55' : 'border-white/12'
                     }`}
                   >
                     <span
@@ -149,6 +225,12 @@ export function HudOverlay({
                     <span className="max-w-[78px] truncate text-xs font-bold text-[#F5F5F4] sm:max-w-[110px]">
                       {player.name}
                     </span>
+                    {isSpeaking && (
+                      <span
+                        aria-label="Speaking"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
+                      />
+                    )}
                     <span className="font-mono text-xs font-bold text-[#A8A29E] tabular-nums">
                       <span className="text-[#F5F5F4]">{kills}</span>/{tankWinScore}
                     </span>
@@ -157,7 +239,7 @@ export function HudOverlay({
               })}
 
               {tankTeamMode && (
-                <div className="flex items-center gap-2.5 rounded-[10px] border border-[#3A3631] bg-[#181715]/85 px-3 py-1 text-xs font-bold tabular-nums">
+                <div className="flex items-center gap-2.5 rounded-[10px] border border-white/12 bg-[#181715]/40 px-3 py-1 text-xs font-bold tabular-nums [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
                   <span className="flex items-center gap-1.5">
                     <span
                       className="h-2 w-2 rounded-full"
@@ -180,7 +262,7 @@ export function HudOverlay({
 
           {mode === 'soccer' && (
             <>
-              <div className="flex items-center gap-3 rounded-[10px] border border-[#3A3631] bg-[#181715]/85 px-3.5 py-1">
+              <div className="flex items-center gap-3 rounded-[10px] border border-white/12 bg-[#181715]/40 px-3.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
                 <div className="flex items-center gap-1.5">
                   <span
                     className="h-2.5 w-2.5 rounded-full"
@@ -202,7 +284,7 @@ export function HudOverlay({
                     style={{ backgroundColor: TEAM_COLORS[1] }}
                   />
                 </div>
-                <span className="border-l border-[#3A3631] pl-2.5 font-mono text-xs font-semibold text-[#A8A29E] tabular-nums">
+                <span className="border-l border-white/15 pl-2.5 font-mono text-xs font-semibold text-[#A8A29E] tabular-nums">
                   First to {soccerWinScore}
                 </span>
               </div>
@@ -211,7 +293,7 @@ export function HudOverlay({
                 <button
                   type="button"
                   onClick={() => setSoccerHintDismissed(true)}
-                  className="pointer-events-auto rounded-[10px] border border-[#3A3631] bg-[#181715]/85 px-3 py-1 text-xs font-medium text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer"
+                  className="pointer-events-auto rounded-[10px] border border-white/12 bg-[#181715]/40 px-3 py-1 text-xs font-medium text-[#F5F5F4]/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer"
                 >
                   Drag back and release to flick
                 </button>
@@ -222,7 +304,7 @@ export function HudOverlay({
           {mode === 'race' && (
             <div className="flex flex-wrap items-center justify-center gap-1.5">
               {localPlayer && (
-                <div className="flex items-center gap-2 rounded-[10px] border border-[#D97706]/80 bg-[#181715]/85 px-3 py-1">
+                <div className="flex items-center gap-2 rounded-[10px] border border-[#D97706]/55 bg-[#181715]/40 px-3 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
                   <span
                     className="h-2.5 w-2.5 shrink-0 rounded-full"
                     style={{ backgroundColor: localPlayer.color }}
@@ -236,11 +318,12 @@ export function HudOverlay({
               <div className="flex flex-wrap items-center justify-center gap-1.5">
                 {raceStandings.map(({ player, lap }, idx) => {
                   const isLocal = player.id === localPlayerId;
+                  const isSpeaking = Boolean(voiceState?.speakingIds.includes(player.id));
                   return (
                     <div
                       key={player.id}
-                      className={`flex items-center gap-1.5 rounded-[10px] border bg-[#181715]/85 px-2.5 py-1 ${
-                        isLocal ? 'border-[#D97706]/80' : 'border-[#3A3631]'
+                      className={`flex items-center gap-1.5 rounded-[10px] border bg-[#181715]/40 px-2.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] ${
+                        isLocal ? 'border-[#D97706]/55' : 'border-white/12'
                       }`}
                     >
                       <span className="font-mono text-[11px] font-bold text-[#A8A29E] tabular-nums">
@@ -253,6 +336,12 @@ export function HudOverlay({
                       <span className="max-w-[70px] truncate text-xs font-semibold text-[#F5F5F4]">
                         {player.name}
                       </span>
+                      {isSpeaking && (
+                        <span
+                          aria-label="Speaking"
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
+                        />
+                      )}
                       <span className="font-mono text-[11px] font-bold text-[#D97706] tabular-nums">
                         {lap}/{raceTotalLaps}
                       </span>
@@ -264,7 +353,103 @@ export function HudOverlay({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="relative flex shrink-0 items-center gap-1.5">
+          {canEmote && (
+            <button
+              type="button"
+              disabled={isGameOver}
+              aria-expanded={emoteOpen}
+              aria-label="Emotes"
+              title="Emotes"
+              onClick={() => setEmoteOpen((prev) => !prev)}
+              className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7 ${
+                emoteOpen
+                  ? 'border-[#D97706]/80 bg-[#181715]/78 text-[#F5F5F4]'
+                  : 'border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 hover:bg-[#181715]/78 hover:text-[#F5F5F4]'
+              }`}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="h-4 w-4"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <path d="M8.5 14.5s1.3 1.8 3.5 1.8 3.5-1.8 3.5-1.8" />
+                <line x1="9" x2="9.01" y1="9.5" y2="9.5" />
+                <line x1="15" x2="15.01" y1="9.5" y2="9.5" />
+              </svg>
+            </button>
+          )}
+
+          {voiceState?.supported && (
+            !voiceState.joined ? (
+              <button
+                type="button"
+                disabled={isGameOver || voiceState.connecting}
+                onClick={onJoinVoice}
+                aria-label="Join voice chat"
+                title={voiceState.connecting ? 'Joining voice' : 'Join voice'}
+                className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
+              >
+                <MicIcon className="h-4 w-4" />
+              </button>
+            ) : (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={isGameOver}
+                  onClick={onToggleVoiceMute}
+                  aria-label={voiceState.micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                  title={voiceState.micMuted ? 'Unmute mic' : 'Mute mic'}
+                  className={`${interactivePointerClass} relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7 ${
+                    voiceState.micMuted
+                      ? 'border-red-800/70 bg-red-950/60 text-red-200 hover:bg-red-900/70'
+                      : 'border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 hover:bg-[#181715]/78 hover:text-[#F5F5F4]'
+                  }`}
+                >
+                  {voiceState.micMuted ? (
+                    <MicOffIcon className="h-4 w-4" />
+                  ) : (
+                    <MicIcon className="h-4 w-4" />
+                  )}
+                  {localSpeaking && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500"
+                    />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={isGameOver}
+                  onClick={onLeaveVoice}
+                  aria-label="Leave voice chat"
+                  title="Leave voice"
+                  className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-white/12 bg-[#181715]/42 text-[#A8A29E] transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                  >
+                    <path d="M18 6 6 18" />
+                    <path d="m6 6 12 12" />
+                  </svg>
+                </button>
+              </div>
+            )
+          )}
+
           {canFullscreen && (
             <button
               type="button"
@@ -272,7 +457,7 @@ export function HudOverlay({
               onClick={() => void toggleFullscreen()}
               aria-label={fullscreenActive ? 'Exit fullscreen' : 'Enter fullscreen'}
               title={fullscreenActive ? 'Exit fullscreen' : 'Enter fullscreen'}
-              className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-[#3A3631] bg-[#181715]/85 text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
+              className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
             >
               {fullscreenActive ? (
                 <svg
@@ -309,7 +494,7 @@ export function HudOverlay({
             disabled={isGameOver}
             onClick={onOpenSettings}
             aria-label="Settings"
-            className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-[#3A3631] bg-[#181715]/85 text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
+            className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
           >
             <svg
               viewBox="0 0 24 24"
@@ -327,6 +512,29 @@ export function HudOverlay({
               />
             </svg>
           </button>
+
+          {emoteOpen && canEmote && !isGameOver && (
+            <div
+              role="menu"
+              aria-label="Emotes"
+              className={`${interactivePointerClass} animate-modal-enter absolute right-0 top-9 z-50 flex items-center gap-1 rounded-[12px] border border-[#3A3631]/80 bg-[#181715]/82 p-1 backdrop-blur-[2px] sm:top-10`}
+            >
+              {EMOTE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onTriggerEmote?.(opt.id);
+                    setEmoteOpen(false);
+                  }}
+                  className="cursor-pointer rounded-[8px] px-2.5 py-1 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98]"
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

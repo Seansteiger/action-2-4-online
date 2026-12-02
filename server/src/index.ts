@@ -85,6 +85,24 @@ io.on('connection', (socket) => {
     }
   });
 
+  socket.on(SOCKET_EVENTS.ROOM_EMOTE, (payload) => {
+    roomManager.triggerEmote(socket.id, payload?.emote);
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_CHAT, (payload) => {
+    roomManager.sendChat(socket.id, payload?.text);
+  });
+
+  socket.on(SOCKET_EVENTS.VOICE_STATE, (payload) => {
+    roomManager.setVoiceState(socket.id, Boolean(payload?.joined), Boolean(payload?.muted));
+  });
+
+  socket.on(SOCKET_EVENTS.VOICE_SIGNAL, (payload) => {
+    if (payload?.targetId && payload?.signal) {
+      roomManager.relayVoiceSignal(socket.id, payload.targetId, payload.signal);
+    }
+  });
+
   socket.on('disconnect', () => {
     roomManager.handleDisconnect(socket.id);
   });

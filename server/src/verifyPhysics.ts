@@ -3,6 +3,7 @@ import Matter from 'matter-js';
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
+  buildTaperedCapsuleVertices,
   DEFAULT_ROOM_SETTINGS,
   distanceToTrackCenterline,
   getTankBulletSpeed,
@@ -21,7 +22,9 @@ import {
   type RaceTrackId,
   type RoomSettings,
   type RoomState,
+  type TankDriftPreset,
   type TankMapId,
+  type Vec2,
 } from '@action24/shared';
 import { GameLoop, type TypedServer } from './GameLoop.js';
 import { RoomManager } from './RoomManager.js';
@@ -59,6 +62,154 @@ function shortestAngleDiff(a: number, b: number): number {
   return Math.atan2(Math.sin(a - b), Math.cos(a - b));
 }
 
+function pointInConvexPoly(px: number, py: number, pts: ReadonlyArray<Vec2>): boolean {
+  let sign = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+    if (Math.abs(cross) < 1e-6) continue;
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (sign !== s) return false;
+  }
+  return sign !== 0;
+}
+
+function circleOverlapsConvexPoly(cx: number, cy: number, r: number, pts: ReadonlyArray<Vec2>): boolean {
+  if (pointInConvexPoly(cx, cy, pts)) return true;
+  const rSq = r * r;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const lenSq = ex * ex + ey * ey || 1;
+    const t = Math.max(0, Math.min(1, ((cx - a.x) * ex + (cy - a.y) * ey) / lenSq));
+    const qx = a.x + ex * t;
+    const qy = a.y + ey * t;
+    const dx = cx - qx;
+    const dy = cy - qy;
+    if (dx * dx + dy * dy < rSq) return true;
+  }
+  return false;
+}
+
+function circleOverlapsTankMap(
+  mapId: TankMapId,
+  cx: number,
+  cy: number,
+  radius: number
+): boolean {
+  const border = 24;
+  if (
+    cx - radius < border ||
+    cx + radius > ARENA_WIDTH - border ||
+    cy - radius < border ||
+    cy + radius > ARENA_HEIGHT - border
+  ) {
+    return true;
+  }
+  const mapDef = TANK_MAPS[mapId];
+  for (const obs of mapDef.obstacles) {
+    if (obs.kind === 'circle') {
+      const d = Math.hypot(cx - obs.x, cy - obs.y);
+      if (d < obs.radius + radius) return true;
+    } else if (obs.kind === 'capsule') {
+      const pts = buildTaperedCapsuleVertices(obs.ax, obs.ay, obs.rA, obs.bx, obs.by, obs.rB, 10);
+      if (circleOverlapsConvexPoly(cx, cy, radius, pts)) return true;
+    } else {
+      if (circleOverlapsConvexPoly(cx, cy, radius, obs.points)) return true;
+    }
+  }
+  return false;
+}
+
+function rayClearanceOnTankMap(
+  mapId: TankMapId,
+  x: number,
+  y: number,
+  angle: number,
+  radius: number,
+  maxDist = 520,
+  step = 10
+): number {
+  const cosA = Math.cos(angle);
+  const sinA = Math.sin(angle);
+  for (let d = step; d <= maxDist; d += step) {
+    if (circleOverlapsTankMap(mapId, x + cosA * d, y + sinA * d, radius)) {
+      return d - step;
+    }
+  }
+  return maxDist;
+}
+
+function findClearestTankAngle(mapId: TankMapId, x: number, y: number, radius: number): number {
+  let bestAngle = 0;
+  let bestDist = -1;
+  const dirs = 24;
+  for (let i = 0; i < dirs; i++) {
+    const angle = -Math.PI + (i * Math.PI * 2) / dirs;
+    const dist = rayClearanceOnTankMap(mapId, x, y, angle, radius, 520, 10);
+    if (dist > bestDist) {
+      bestDist = dist;
+      bestAngle = angle;
+    }
+  }
+  return bestAngle;
+}
+
+function hasClearTankLine(
+  mapId: TankMapId,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  radius: number
+): boolean {
+  const dist = Math.hypot(x2 - x1, y2 - y1);
+  if (dist < 1) return true;
+  const steps = Math.max(2, Math.ceil(dist / 10));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const px = x1 + (x2 - x1) * t;
+    const py = y1 + (y2 - y1) * t;
+    if (circleOverlapsTankMap(mapId, px, py, radius)) return false;
+  }
+  return true;
+}
+
+function rotateTankToAngle(
+  tankMode: TankMode,
+  playerId: string,
+  targetAngle: number,
+  seqStart = 1
+): number {
+  let seq = seqStart;
+  for (let i = 0; i < 65; i++) {
+    const dbg = tankMode.getTankDebug(playerId);
+    if (!dbg) break;
+    if (Math.abs(shortestAngleDiff(targetAngle, dbg.angle)) < 0.02) break;
+    tankMode.applyInput(playerId, {
+      seq: seq++,
+      moveX: 0,
+      moveY: 0,
+      action: false,
+      desiredAngle: targetAngle,
+    });
+    tankMode.step(PHYSICS_TICK_MS);
+  }
+  tankMode.applyInput(playerId, {
+    seq: seq++,
+    moveX: 0,
+    moveY: 0,
+    action: false,
+    desiredAngle: undefined,
+  });
+  tankMode.step(PHYSICS_TICK_MS);
+  return seq;
+}
+
 function testTankTreadControls(): void {
   const tankMode = new TankMode();
   tankMode.init(makePlayers(2), makeTankSettings({ tankMap: 'rocks' }));
@@ -80,9 +231,14 @@ function testTankTreadControls(): void {
     'Rotation-only input must not translate tank'
   );
 
+  // Align toward clearest open direction from actual spawn before forward/reverse drive check
+  const clearAngle = findClearestTankAngle('rocks', afterTurn.x, afterTurn.y, TANK_CONFIG.radius + 2);
+  let seq = rotateTankToAngle(tankMode, 'p1', clearAngle, 2);
+  const beforeFwd = tankMode.getTankDebug('p1')!;
+
   // 2. Forward (moveY = +1) moves strictly along facing angle
-  const angleBeforeFwd = afterTurn.angle;
-  tankMode.applyInput('p1', { seq: 2, moveX: 0, moveY: 1, action: false });
+  const angleBeforeFwd = beforeFwd.angle;
+  tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 1, action: false });
   for (let i = 0; i < 15; i++) {
     tankMode.step(PHYSICS_TICK_MS);
   }
@@ -92,8 +248,8 @@ function testTankTreadControls(): void {
     Math.abs(shortestAngleDiff(afterFwd.angle, angleBeforeFwd)) < 0.001,
     'Forward-only input must preserve facing angle'
   );
-  const fwdDx = afterFwd.x - afterTurn.x;
-  const fwdDy = afterFwd.y - afterTurn.y;
+  const fwdDx = afterFwd.x - beforeFwd.x;
+  const fwdDy = afterFwd.y - beforeFwd.y;
   const fwdDist = Math.hypot(fwdDx, fwdDy);
   assert.ok(fwdDist > 20, `Expected forward travel, got ${fwdDist}px`);
   const fwdAlign =
@@ -101,7 +257,7 @@ function testTankTreadControls(): void {
   assert.ok(fwdAlign > 0.99, `Forward vector must align with facing angle, align=${fwdAlign}`);
 
   // 3. Reverse (moveY = -1) moves opposite facing angle
-  tankMode.applyInput('p1', { seq: 3, moveX: 0, moveY: -1, action: false });
+  tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: -1, action: false });
   for (let i = 0; i < 15; i++) {
     tankMode.step(PHYSICS_TICK_MS);
   }
@@ -121,16 +277,23 @@ function testTankTreadControls(): void {
 
 function testBulletBounceAndDestroy(): void {
   const tankMode = new TankMode();
-  tankMode.init(makePlayers(2), makeTankSettings({ tankMap: 'big_block', tankReloadMs: 4000 }));
+  tankMode.init(makePlayers(1), makeTankSettings({ tankMap: 'big_block', tankReloadMs: 4000 }));
 
-  // Rotate p1 obliquely toward upper-left cliff so bullet ricochets cleanly then hits second obstacle
-  tankMode.applyInput('p1', { seq: 1, moveX: -1, moveY: 0, action: false });
-  for (let i = 0; i < 20; i++) {
-    tankMode.step(PHYSICS_TICK_MS);
-  }
-  tankMode.applyInput('p1', { seq: 2, moveX: 0, moveY: 0, action: true });
+  const p1Pos = tankMode.getTankDebug('p1')!;
+  // Pick an oblique angle toward the nearest arena boundary so bullet ricochets cleanly then hits a second wall
+  const edgeAngles: Array<{ dist: number; angle: number }> = [
+    { dist: p1Pos.x, angle: Math.PI },
+    { dist: ARENA_WIDTH - p1Pos.x, angle: 0 },
+    { dist: p1Pos.y, angle: -Math.PI / 2 },
+    { dist: ARENA_HEIGHT - p1Pos.y, angle: Math.PI / 2 },
+  ];
+  edgeAngles.sort((a, b) => a.dist - b.dist);
+  const obliqueTarget = edgeAngles[0].angle + 0.48;
+
+  let seq = rotateTankToAngle(tankMode, 'p1', obliqueTarget, 1);
+  tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: true });
   tankMode.step(PHYSICS_TICK_MS);
-  tankMode.applyInput('p1', { seq: 3, moveX: 0, moveY: 0, action: false });
+  tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: false });
 
   assert.equal(tankMode.getBulletsDebug().length, 1, 'Expected 1 active bullet after shot');
   const initialSpeed = Math.hypot(
@@ -173,7 +336,7 @@ function testBulletBounceAndDestroy(): void {
 
 function testReloadTimer(): void {
   const tankMode = new TankMode();
-  tankMode.init(makePlayers(2), makeTankSettings({ tankMap: 'rocks', tankReloadMs: 4000 }));
+  tankMode.init(makePlayers(1), makeTankSettings({ tankMap: 'rocks', tankReloadMs: 4000 }));
 
   // Idle settle tick
   tankMode.step(PHYSICS_TICK_MS);
@@ -232,18 +395,23 @@ function testReloadTimer(): void {
 
 function testSelfBulletKnockback(): void {
   const tankMode = new TankMode();
-  tankMode.init(makePlayers(2), makeTankSettings({ tankMap: 'stony_wood', tankReloadMs: 4000 }));
+  tankMode.init(makePlayers(1), makeTankSettings({ tankMap: 'fortress', tankReloadMs: 4000 }));
 
-  // Rotate p1 left toward -PI - 0.14 (perpendicular + slight offset to left cliff normal so rebound hits & spins tank)
-  tankMode.applyInput('p1', { seq: 1, moveX: -1, moveY: 0, action: false });
-  for (let i = 0; i < 65; i++) {
-    tankMode.step(PHYSICS_TICK_MS);
-    const dbg = tankMode.getTankDebug('p1');
-    if (dbg && Math.abs(shortestAngleDiff(dbg.angle, -Math.PI - 0.14)) < 0.04) {
-      break;
+  const spawnPos = tankMode.getTankDebug('p1')!;
+  // Find nearest flat cardinal wall from actual spawn position so rebound hits & spins tank
+  const cardinalDirs = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
+  let bestWallAngle = 0;
+  let bestWallDist = Infinity;
+  for (const dir of cardinalDirs) {
+    const d = rayClearanceOnTankMap('fortress', spawnPos.x, spawnPos.y, dir, TANK_CONFIG.bulletRadius + 1, 400, 6);
+    if (d < bestWallDist) {
+      bestWallDist = d;
+      bestWallAngle = dir;
     }
   }
-  tankMode.applyInput('p1', { seq: 2, moveX: 0, moveY: 0, action: false });
+  const shotAngle = bestWallAngle + 0.1;
+
+  let seq = rotateTankToAngle(tankMode, 'p1', shotAngle, 1);
   for (let i = 0; i < 4; i++) {
     tankMode.step(PHYSICS_TICK_MS);
   }
@@ -251,13 +419,13 @@ function testSelfBulletKnockback(): void {
   const beforeShot = tankMode.getTankDebug('p1');
   assert.ok(beforeShot);
 
-  // Fire into left canyon cliff so the bounced bullet returns directly into p1
-  tankMode.applyInput('p1', { seq: 3, moveX: 0, moveY: 0, action: true });
+  // Fire into nearby wall so the bounced bullet returns directly into p1
+  tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: true });
   tankMode.step(PHYSICS_TICK_MS);
-  tankMode.applyInput('p1', { seq: 4, moveX: 0, moveY: 0, action: false });
+  tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: false });
 
   let selfHitDetected = false;
-  for (let tick = 0; tick < 80; tick++) {
+  for (let tick = 0; tick < 120; tick++) {
     tankMode.step(PHYSICS_TICK_MS);
     if (tankMode.getBulletsDebug().length === 0) {
       selfHitDetected = true;
@@ -275,9 +443,12 @@ function testSelfBulletKnockback(): void {
   assert.ok(afterHit);
   assert.equal(afterHit.alive, true, 'Returning self-bullet MUST NOT kill shooter');
   const pushDist = Math.hypot(afterHit.x - beforeShot.x, afterHit.y - beforeShot.y);
+  const pushAwayFromWall =
+    (afterHit.x - beforeShot.x) * (-Math.cos(shotAngle)) +
+    (afterHit.y - beforeShot.y) * (-Math.sin(shotAngle));
   assert.ok(
-    pushDist > 4 && afterHit.x > beforeShot.x + 3,
-    `Self-bullet knockback should push tank away from left wall (before=(${beforeShot.x},${beforeShot.y}), after=(${afterHit.x},${afterHit.y}))`
+    pushDist > 4 && pushAwayFromWall > 3,
+    `Self-bullet knockback should push tank away from wall (before=(${beforeShot.x},${beforeShot.y}), after=(${afterHit.x},${afterHit.y}), pushAway=${pushAwayFromWall.toFixed(1)})`
   );
   const spinMag = Math.abs(shortestAngleDiff(afterHit.angle, beforeShot.angle));
   assert.ok(spinMag > 0.05, `Self-bullet impact should rotate tank, spinMag=${spinMag}`);
@@ -524,29 +695,82 @@ function testSoccerGoalSizes(): void {
   console.log('[PASS] Soccer Goal Sizes: big (210px) and small (124px) goal geometry & snapshot verified');
 }
 
+function isPointNearSegment(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  px: number,
+  py: number,
+  threshold: number
+): boolean {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy || 1;
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  const qx = x1 + dx * t;
+  const qy = y1 + dy * t;
+  return Math.hypot(px - qx, py - qy) < threshold;
+}
+
 function testTank2v2FriendlyFire(): void {
   const players = makePlayers(3);
-  players[0].team = 0; // p1 at spawn 0
-  players[1].team = 0; // p2 at spawn 1
-  players[2].team = 1; // p3 at spawn 2
+  players[0].team = 0;
+  players[1].team = 0;
+  players[2].team = 1;
 
   const tankMode = new TankMode();
   tankMode.init(players, makeTankSettings({ tankMap: 'big_block', tankTeamMode: true }));
 
-  // Move p1 east past x=880 clear of the central monolith before firing at p2
-  for (let i = 0; i < 100; i++) {
+  // Navigate p1 around the Big Block perimeter ring until it has clear LOS to teammate p2 (and p3 is not blocking)
+  const ringWaypoints = [
+    { x: 960, y: 135 },
+    { x: 960, y: 535 },
+    { x: 280, y: 535 },
+    { x: 280, y: 135 },
+  ];
+  const p1Start = tankMode.getTankDebug('p1')!;
+  let wpIdx = 0;
+  let bestWpDist = Infinity;
+  for (let idx = 0; idx < ringWaypoints.length; idx++) {
+    const wp = ringWaypoints[idx];
+    if (!hasClearTankLine('big_block', p1Start.x, p1Start.y, wp.x, wp.y, TANK_CONFIG.radius + 2)) {
+      continue;
+    }
+    const d = Math.hypot(wp.x - p1Start.x, wp.y - p1Start.y);
+    if (d < bestWpDist) {
+      bestWpDist = d;
+      wpIdx = idx;
+    }
+  }
+
+  let seq = 1;
+  for (let i = 0; i < 450; i++) {
     const cur = tankMode.getTankDebug('p1')!;
-    if (cur.x > 880) break;
-    const diff = shortestAngleDiff(0, cur.angle);
+    const p2Cur = tankMode.getTankDebug('p2')!;
+    const p3Cur = tankMode.getTankDebug('p3')!;
+    const clearToMate =
+      hasClearTankLine('big_block', cur.x, cur.y, p2Cur.x, p2Cur.y, TANK_CONFIG.bulletRadius + 4) &&
+      !isPointNearSegment(cur.x, cur.y, p2Cur.x, p2Cur.y, p3Cur.x, p3Cur.y, TANK_CONFIG.radius + 14);
+    if (clearToMate) break;
+
+    let wp = ringWaypoints[wpIdx];
+    if (Math.hypot(wp.x - cur.x, wp.y - cur.y) < 40) {
+      wpIdx = (wpIdx + 1) % ringWaypoints.length;
+      wp = ringWaypoints[wpIdx];
+    }
+    const desired = Math.atan2(wp.y - cur.y, wp.x - cur.x);
+    const diff = shortestAngleDiff(desired, cur.angle);
     tankMode.applyInput('p1', {
-      seq: i + 1,
-      moveX: Math.abs(diff) > 0.05 ? Math.sign(diff) : 0,
-      moveY: Math.abs(diff) < 0.25 ? 1 : 0,
+      seq: seq++,
+      moveX: 0,
+      moveY: Math.abs(diff) < 0.35 ? 1 : 0,
       action: false,
+      desiredAngle: desired,
     });
     tankMode.step(PHYSICS_TICK_MS);
   }
-  tankMode.applyInput('p1', { seq: 90, moveX: 0, moveY: 0, action: false });
+  tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: false, desiredAngle: undefined });
   // Let tank momentum settle cleanly before aiming at stationary teammate
   for (let i = 0; i < 90; i++) tankMode.step(PHYSICS_TICK_MS);
 
@@ -555,20 +779,13 @@ function testTank2v2FriendlyFire(): void {
   assert.ok(p1Pos && p2Before);
 
   const aimToMate = Math.atan2(p2Before.y - p1Pos.y, p2Before.x - p1Pos.x);
-  // Rotate p1 to aim directly at teammate p2
-  for (let i = 0; i < 60; i++) {
-    const cur = tankMode.getTankDebug('p1')!;
-    const diff = shortestAngleDiff(aimToMate, cur.angle);
-    if (Math.abs(diff) < 0.03) break;
-    tankMode.applyInput('p1', { seq: 100 + i, moveX: Math.sign(diff), moveY: 0, action: false });
-    tankMode.step(PHYSICS_TICK_MS);
-  }
-  tankMode.applyInput('p1', { seq: 200, moveX: 0, moveY: 0, action: true });
+  seq = rotateTankToAngle(tankMode, 'p1', aimToMate, seq);
+  tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: true });
   tankMode.step(PHYSICS_TICK_MS);
-  tankMode.applyInput('p1', { seq: 201, moveX: 0, moveY: 0, action: false });
+  tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: false });
 
   let hitRegistered = false;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 90; i++) {
     tankMode.step(PHYSICS_TICK_MS);
     if (tankMode.getBulletsDebug().length === 0) {
       hitRegistered = true;
@@ -709,8 +926,12 @@ function testTankMomentum(): void {
   const tankMode = new TankMode();
   tankMode.init(makePlayers(2), makeTankSettings({ tankMap: 'rocks' }));
 
+  const p1Init = tankMode.getTankDebug('p1')!;
+  const p1ClearAngle = findClearestTankAngle('rocks', p1Init.x, p1Init.y, TANK_CONFIG.radius + 2);
+  let p1Seq = rotateTankToAngle(tankMode, 'p1', p1ClearAngle, 1);
+
   // 1. Accelerate p1 forward for 30 ticks
-  tankMode.applyInput('p1', { seq: 1, moveX: 0, moveY: 1, action: false });
+  tankMode.applyInput('p1', { seq: p1Seq++, moveX: 0, moveY: 1, action: false });
   for (let i = 0; i < 30; i++) {
     tankMode.step(PHYSICS_TICK_MS);
   }
@@ -722,7 +943,7 @@ function testTankMomentum(): void {
   assert.ok(releaseSpeed > 3.0, `Expected forward speed > 3.0 after 30 ticks, got ${releaseSpeed}`);
 
   // 2. Release throttle and verify smooth coasting momentum (> 10px) then clean full rest (speed === 0)
-  tankMode.applyInput('p1', { seq: 2, moveX: 0, moveY: 0, action: false });
+  tankMode.applyInput('p1', { seq: p1Seq++, moveX: 0, moveY: 0, action: false });
   for (let i = 0; i < 10; i++) {
     tankMode.step(PHYSICS_TICK_MS);
   }
@@ -746,7 +967,10 @@ function testTankMomentum(): void {
   assert.ok(restTick > 0 && restTick <= 100, `Expected clean full rest (speed === 0) within 100 ticks, restTick=${restTick}`);
 
   // 3. Verify reverse brakes significantly faster than coasting
-  tankMode.applyInput('p2', { seq: 1, moveX: 0, moveY: 1, action: false });
+  const p2Init = tankMode.getTankDebug('p2')!;
+  const p2ClearAngle = findClearestTankAngle('rocks', p2Init.x, p2Init.y, TANK_CONFIG.radius + 2);
+  let p2Seq = rotateTankToAngle(tankMode, 'p2', p2ClearAngle, 1);
+  tankMode.applyInput('p2', { seq: p2Seq++, moveX: 0, moveY: 1, action: false });
   for (let i = 0; i < 30; i++) {
     tankMode.step(PHYSICS_TICK_MS);
   }
@@ -754,7 +978,7 @@ function testTankMomentum(): void {
   const facingCos = Math.cos(p2BeforeBrake.angle);
   const facingSin = Math.sin(p2BeforeBrake.angle);
 
-  tankMode.applyInput('p2', { seq: 2, moveX: 0, moveY: -1, action: false });
+  tankMode.applyInput('p2', { seq: p2Seq++, moveX: 0, moveY: -1, action: false });
   let brakeStopTicks = -1;
   for (let t = 1; t <= 15; t++) {
     tankMode.step(PHYSICS_TICK_MS);
@@ -771,8 +995,151 @@ function testTankMomentum(): void {
   );
 
   tankMode.destroy();
+
+  // 4. Verify all three tankDrift presets: tight < classic < drift coasting distance
+  const coastDistByPreset: Record<TankDriftPreset, number> = {
+    tight: 0,
+    classic: 0,
+    drift: 0,
+  };
+  const restTickByPreset: Record<TankDriftPreset, number> = {
+    tight: 0,
+    classic: 0,
+    drift: 0,
+  };
+
+  for (const preset of ['tight', 'classic', 'drift'] as const) {
+    const mode = new TankMode();
+    mode.init(makePlayers(1), makeTankSettings({ tankMap: 'rocks', tankDrift: preset }));
+
+    const initSnap = mode.getSnapshot(0, 'playing', 0);
+    assert.equal(initSnap.tankDrift, preset, `Snapshot should report tankDrift=${preset}`);
+
+    const startDbg = mode.getTankDebug('p1')!;
+    const clearAngle = findClearestTankAngle('rocks', startDbg.x, startDbg.y, TANK_CONFIG.radius + 2);
+    let seq = rotateTankToAngle(mode, 'p1', clearAngle, 1);
+
+    mode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 1, action: false });
+    for (let i = 0; i < 30; i++) {
+      mode.step(PHYSICS_TICK_MS);
+    }
+    const atRelease = mode.getSnapshot(30, 'playing', 0).entities.find((e) => e.id === 'p1')!;
+
+    mode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: false });
+    let stoppedTick = -1;
+    let finalEnt = atRelease;
+    for (let t = 1; t <= 120; t++) {
+      mode.step(PHYSICS_TICK_MS);
+      const ent = mode.getSnapshot(30 + t, 'playing', 0).entities.find((e) => e.id === 'p1')!;
+      finalEnt = ent;
+      if (Math.hypot(ent.vx, ent.vy) === 0) {
+        stoppedTick = t;
+        break;
+      }
+    }
+    assert.ok(
+      stoppedTick > 0,
+      `preset=${preset}: expected full rest within 120 ticks`
+    );
+    coastDistByPreset[preset] = Math.hypot(finalEnt.x - atRelease.x, finalEnt.y - atRelease.y);
+    restTickByPreset[preset] = stoppedTick;
+    mode.destroy();
+  }
+
+  assert.ok(
+    coastDistByPreset.tight > 1 && coastDistByPreset.tight < coastDistByPreset.classic,
+    `Expected tight coast (${coastDistByPreset.tight.toFixed(1)}px) < classic (${coastDistByPreset.classic.toFixed(1)}px)`
+  );
+  assert.ok(
+    coastDistByPreset.classic < coastDistByPreset.drift,
+    `Expected classic coast (${coastDistByPreset.classic.toFixed(1)}px) < drift (${coastDistByPreset.drift.toFixed(1)}px)`
+  );
+  assert.ok(
+    restTickByPreset.tight < restTickByPreset.classic &&
+      restTickByPreset.classic < restTickByPreset.drift,
+    `Expected rest ticks tight (${restTickByPreset.tight}) < classic (${restTickByPreset.classic}) < drift (${restTickByPreset.drift})`
+  );
+
   console.log(
-    `[PASS] Tank Momentum: coasted ${coastDist10.toFixed(1)}px in 10 ticks, full rest at tick ${restTick}, reverse braked in ${brakeStopTicks} ticks`
+    `[PASS] Tank Momentum & Drift Presets: classic coast10=${coastDist10.toFixed(1)}px, brake=${brakeStopTicks}t | total coast: tight=${coastDistByPreset.tight.toFixed(1)}px (${restTickByPreset.tight}t) < classic=${coastDistByPreset.classic.toFixed(1)}px (${restTickByPreset.classic}t) < drift=${coastDistByPreset.drift.toFixed(1)}px (${restTickByPreset.drift}t)`
+  );
+}
+
+function testTankFireAngleWhileRotating(): void {
+  const tankMode = new TankMode();
+  tankMode.init(makePlayers(2), makeTankSettings({ tankMap: 'rocks', tankReloadMs: 4000 }));
+
+  // 1. Mobile client rotated 0.35 rad ahead of server during RTT while turning & firing
+  const p1Start = tankMode.getTankDebug('p1')!;
+  const targetFireAngle = p1Start.angle + 0.35;
+  tankMode.applyInput('p1', {
+    seq: 1,
+    moveX: 1,
+    moveY: 0,
+    action: true,
+    fireAngle: targetFireAngle,
+  });
+  tankMode.step(PHYSICS_TICK_MS);
+
+  const p1Bullet = tankMode.getBulletsDebug().find((b) => b.ownerId === 'p1');
+  assert.ok(p1Bullet, 'Expected p1 bullet to spawn on fire tick');
+  const p1BulletDir = Math.atan2(p1Bullet.vy, p1Bullet.vx);
+  const p1DirErr = Math.abs(shortestAngleDiff(p1BulletDir, targetFireAngle));
+  assert.ok(
+    p1DirErr < 0.01,
+    `Expected bullet direction to match fireAngle (startAngle+0.35) within 0.01 rad, got err=${p1DirErr.toFixed(5)}`
+  );
+
+  // 2. Cheat clamping: sending fireAngle = startAngle + Math.PI clamps correction to <= 0.55 rad
+  const p2Start = tankMode.getTankDebug('p2')!;
+  const cheatAngle = p2Start.angle + Math.PI;
+  tankMode.applyInput('p2', {
+    seq: 1,
+    moveX: 0,
+    moveY: 0,
+    action: true,
+    fireAngle: cheatAngle,
+  });
+  tankMode.step(PHYSICS_TICK_MS);
+
+  const p2Bullet = tankMode.getBulletsDebug().find((b) => b.ownerId === 'p2');
+  assert.ok(p2Bullet, 'Expected p2 bullet to spawn');
+  const p2BulletDir = Math.atan2(p2Bullet.vy, p2Bullet.vx);
+  const clampedDelta = Math.abs(shortestAngleDiff(p2BulletDir, p2Start.angle));
+  assert.ok(
+    clampedDelta <= 0.55 + 1e-6 && clampedDelta >= 0.54,
+    `Expected cheat fireAngle (+PI) to clamp correction to <= 0.55 rad, got ${clampedDelta.toFixed(5)}`
+  );
+
+  tankMode.destroy();
+
+  // 3. GameLoop.applyInput forwards fireAngle end-to-end
+  const { io } = createMockServer();
+  const loop = new GameLoop(io, 'AIM1', 'tank', makePlayers(2), makeTankSettings({ tankMap: 'rocks' }));
+  const initSnap = loop.stepHeadlessForTest(1)!;
+  const p1Ent = initSnap.entities.find((e) => e.kind === 'tank' && e.id === 'p1')!;
+  const loopFireAngle = p1Ent.angle + 0.35;
+  loop.applyInput('p1', {
+    seq: 10,
+    moveX: 1,
+    moveY: 0,
+    action: true,
+    fireAngle: loopFireAngle,
+  });
+  const afterSnap = loop.stepHeadlessForTest(1)!;
+  assert.equal(afterSnap.tankDrift, 'classic', 'GameLoop snapshot must include tankDrift');
+  const loopBullet = afterSnap.entities.find((e) => e.kind === 'bullet' && e.ownerId === 'p1');
+  assert.ok(loopBullet, 'Expected bullet in GameLoop snapshot after forwarded fireAngle input');
+  const loopBulletDir = Math.atan2(loopBullet.vy, loopBullet.vx);
+  const loopDirErr = Math.abs(shortestAngleDiff(loopBulletDir, loopFireAngle));
+  assert.ok(
+    loopDirErr < 0.01,
+    `GameLoop forwarded fireAngle err must be < 0.01 rad, got ${loopDirErr.toFixed(5)}`
+  );
+  loop.destroy();
+
+  console.log(
+    `[PASS] Tank FireAngle Aim & Anti-Cheat: RTT fireAngle err=${p1DirErr.toFixed(5)} rad (<0.01), +PI clamped to ${clampedDelta.toFixed(3)} rad (<=0.55), GameLoop forwarding verified`
   );
 }
 
@@ -1035,6 +1402,188 @@ function testTankSpeedSettingAndScaling(): void {
   console.log('[PASS] Tank Speed Setting & Scaling: RoomManager validation, snapshot tankSpeed, turn & bullet scaling verified');
 }
 
+function maxAchievableMinPairDist(
+  spawns: ReadonlyArray<{ x: number; y: number }>,
+  count: number
+): number {
+  if (count <= 1 || spawns.length < count) return Infinity;
+  let best = 0;
+  const chosen: number[] = [];
+  const search = (start: number) => {
+    if (chosen.length === count) {
+      let minD = Infinity;
+      for (let i = 0; i < chosen.length; i++) {
+        for (let j = i + 1; j < chosen.length; j++) {
+          const d = Math.hypot(
+            spawns[chosen[i]].x - spawns[chosen[j]].x,
+            spawns[chosen[i]].y - spawns[chosen[j]].y
+          );
+          if (d < minD) minD = d;
+        }
+      }
+      if (minD > best) best = minD;
+      return;
+    }
+    for (let i = start; i <= spawns.length - (count - chosen.length); i++) {
+      chosen.push(i);
+      search(i + 1);
+      chosen.pop();
+    }
+  };
+  search(0);
+  return best;
+}
+
+function testTankRandomizedSpawns(): void {
+  const tankMapIds: TankMapId[] = [
+    'rocks',
+    'big_block',
+    'stony_wood',
+    'fortress',
+    'spiral',
+    'zones',
+    'edgy',
+  ];
+
+  // 1. Validate every map has exactly 4 corner spawns with >= 32px clearance and max-separation 2p/4p spawns
+  for (const mapId of tankMapIds) {
+    const mapDef = TANK_MAPS[mapId];
+    assert.equal(
+      mapDef.spawns.length,
+      4,
+      `${mapId}: expected exactly 4 corner spawns, got ${mapDef.spawns.length}`
+    );
+
+    for (let idx = 0; idx < mapDef.spawns.length; idx++) {
+      const sp = mapDef.spawns[idx];
+      assert.equal(
+        circleOverlapsTankMap(mapId, sp.x, sp.y, 32),
+        false,
+        `${mapId}: spawn[${idx}] at (${sp.x}, ${sp.y}) has < 32px clearance from obstacle or arena border`
+      );
+    }
+
+    const maxMapPairDist = maxAchievableMinPairDist(mapDef.spawns, 2);
+    const expected2pMinSep = maxMapPairDist * 0.85;
+    const expected4pSep = maxAchievableMinPairDist(mapDef.spawns, 4);
+
+    // Check 2-player and 4-player spawns across multiple restarts
+    const seenP1Positions = new Set<string>();
+    for (let restart = 0; restart < 12; restart++) {
+      const mode2 = new TankMode();
+      mode2.init(makePlayers(2), makeTankSettings({ tankMap: mapId }));
+      const p1 = mode2.getTankDebug('p1')!;
+      const p2 = mode2.getTankDebug('p2')!;
+      assert.ok(p1 && p2 && p1.alive && p2.alive, `${mapId}: 2p spawn failed`);
+      const sep2 = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+      assert.ok(
+        sep2 >= expected2pMinSep,
+        `${mapId}: 2p spawns too close (${sep2.toFixed(1)}px < ${expected2pMinSep.toFixed(1)}px)`
+      );
+      seenP1Positions.add(`${Math.round(p1.x)},${Math.round(p1.y)}`);
+      mode2.destroy();
+
+      const mode4 = new TankMode();
+      mode4.init(makePlayers(4), makeTankSettings({ tankMap: mapId }));
+      const coords4 = ['p1', 'p2', 'p3', 'p4'].map((id) => mode4.getTankDebug(id)!);
+      for (let i = 0; i < coords4.length; i++) {
+        assert.ok(coords4[i]?.alive, `${mapId}: 4p tank ${i + 1} should spawn alive`);
+        assert.equal(
+          circleOverlapsTankMap(mapId, coords4[i].x, coords4[i].y, TANK_CONFIG.radius),
+          false,
+          `${mapId}: 4p spawned tank overlaps obstacle`
+        );
+        for (let j = i + 1; j < coords4.length; j++) {
+          const d = Math.hypot(coords4[i].x - coords4[j].x, coords4[i].y - coords4[j].y);
+          assert.ok(
+            d >= expected4pSep - 1e-6,
+            `${mapId}: 4p spawns (${i},${j}) too close (${d.toFixed(1)}px < ${expected4pSep.toFixed(1)}px)`
+          );
+        }
+      }
+      mode4.destroy();
+    }
+
+    assert.ok(
+      seenP1Positions.size >= 2,
+      `${mapId}: expected randomized initial spawns across restarts (observed ${seenP1Positions.size} distinct positions)`
+    );
+  }
+
+  // 2. Trigger real round resets via kills over 4 consecutive rounds on rocks
+  const rocksMaxPairDist = maxAchievableMinPairDist(TANK_MAPS.rocks.spawns, 2);
+  const rocksMinExpectedSep = rocksMaxPairDist * 0.85;
+  const { io } = createMockServer();
+  const players = makePlayers(2);
+  players[0].isBot = true;
+  players[1].isBot = false;
+
+  const loop = new GameLoop(
+    io,
+    'RAND1',
+    'tank',
+    players,
+    makeTankSettings({ tankMap: 'rocks', tankWinScore: 5, tankReloadMs: 2000, tankSpeed: 2 })
+  );
+
+  const roundSpawns: Array<{ p1: { x: number; y: number }; p2: { x: number; y: number } }> = [];
+  const initSnap = loop.stepHeadlessForTest(1)!;
+  const initP1 = initSnap.entities.find((e) => e.kind === 'tank' && e.id === 'p1')!;
+  const initP2 = initSnap.entities.find((e) => e.kind === 'tank' && e.id === 'p2')!;
+  roundSpawns.push({ p1: { x: initP1.x, y: initP1.y }, p2: { x: initP2.x, y: initP2.y } });
+
+  let sawRoundBanner = false;
+  for (let t = 0; t < 3600 && roundSpawns.length < 4; t++) {
+    const snap = loop.stepHeadlessForTest(1);
+    if (!snap) break;
+    if (snap.roundBanner) {
+      sawRoundBanner = true;
+      continue;
+    }
+    if (sawRoundBanner && !snap.roundBanner) {
+      const p1Ent = snap.entities.find((e) => e.kind === 'tank' && e.id === 'p1')!;
+      const p2Ent = snap.entities.find((e) => e.kind === 'tank' && e.id === 'p2')!;
+      if (p1Ent.hp === 1 && p2Ent.hp === 1) {
+        sawRoundBanner = false;
+        roundSpawns.push({ p1: { x: p1Ent.x, y: p1Ent.y }, p2: { x: p2Ent.x, y: p2Ent.y } });
+      }
+    }
+  }
+  loop.destroy();
+
+  assert.equal(roundSpawns.length, 4, `Expected 4 rounds to start, got ${roundSpawns.length}`);
+
+  const p1Distinct = new Set<string>();
+  const p2Distinct = new Set<string>();
+  for (let r = 0; r < roundSpawns.length; r++) {
+    const { p1, p2 } = roundSpawns[r];
+    const sep = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+    assert.ok(
+      sep >= rocksMinExpectedSep,
+      `Round ${r + 1}: players spawned too close (${sep.toFixed(1)}px < ${rocksMinExpectedSep.toFixed(1)}px)`
+    );
+    p1Distinct.add(`${Math.round(p1.x)},${Math.round(p1.y)}`);
+    p2Distinct.add(`${Math.round(p2.x)},${Math.round(p2.y)}`);
+
+    if (r > 0) {
+      const prev = roundSpawns[r - 1];
+      const p1Move = Math.hypot(p1.x - prev.p1.x, p1.y - prev.p1.y);
+      const p2Move = Math.hypot(p2.x - prev.p2.x, p2.y - prev.p2.y);
+      assert.ok(p1Move > 1, `Round ${r + 1}: p1 repeated exact spawn from round ${r}`);
+      assert.ok(p2Move > 1, `Round ${r + 1}: p2 repeated exact spawn from round ${r}`);
+    }
+  }
+
+  assert.ok(
+    p1Distinct.size >= 2 && p2Distinct.size >= 2,
+    `Expected >= 2 distinct corner spawns across 4 rounds (p1=${p1Distinct.size}, p2=${p2Distinct.size})`
+  );
+
+  console.log(
+    `[PASS] Tank Randomized Spawns: all 7 maps clean (4 corner spawns, >=32px clearance, >=85% max separation), 4-round resets varied (p1=${p1Distinct.size} corners, p2=${p2Distinct.size} corners)`
+  );
+}
+
 testTankTreadControls();
 testBulletBounceAndDestroy();
 testReloadTimer();
@@ -1048,7 +1597,9 @@ testTank2v2FriendlyFire();
 testTankBotNavigation();
 testTankDesiredAngleAndSeq();
 testTankMomentum();
+testTankFireAngleWhileRotating();
 testTankWinGameOverTick();
 testCreativeTankBotAI();
 testTankSpeedSettingAndScaling();
+testTankRandomizedSpawns();
 console.log('ALL VERIFICATION CHECKS PASSED');

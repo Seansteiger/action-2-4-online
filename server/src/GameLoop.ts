@@ -148,6 +148,10 @@ export class GameLoop {
         typeof input.desiredAngle === 'number' && Number.isFinite(input.desiredAngle)
           ? input.desiredAngle
           : undefined,
+      fireAngle:
+        typeof input.fireAngle === 'number' && Number.isFinite(input.fireAngle)
+          ? input.fireAngle
+          : undefined,
       aimAngle:
         typeof input.aimAngle === 'number' && Number.isFinite(input.aimAngle)
           ? input.aimAngle

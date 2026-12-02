@@ -16,12 +16,15 @@ import {
   type GameSnapshot,
   type PlayerInfo,
   type RoomPhase,
+  type TankDriftPreset,
+  type TankEmoteId,
   type TankMapId,
   type Vec2,
 } from '@action24/shared';
 import { inputManager } from '../input/InputManager';
 import { socketClient } from '../network/SocketClient';
 import {
+  type ActiveTankEmoteVisual,
   drawArena,
   ParticleSystem,
   SkidMarkSystem,
@@ -53,6 +56,19 @@ interface SoccerDragState {
 const SOCCER_DRAG_MIN_PX = 10;
 const SOCCER_DRAG_MAX_PX = 110;
 const SOCCER_FLICK_MIN_POWER = 0.08;
+const EMOTE_DURATION_MS = 850;
+const EMOTE_KEY_MAP: Record<string, TankEmoteId> = {
+  Digit1: 'spin',
+  Digit2: 'hop',
+  Digit3: 'wave',
+  Digit4: 'salute',
+};
+
+interface ActiveEmoteState {
+  emote: TankEmoteId;
+  startedAtMs: number;
+  popped: boolean;
+}
 
 interface PredictedTankState {
   x: number;
@@ -332,7 +348,8 @@ function stepPredictedTankMotion(
   moveY: number,
   dtSec: number,
   obstacles: ReadonlyArray<ClientTankObstacle>,
-  speedMultiplier: number
+  speedMultiplier: number,
+  tankDrift: TankDriftPreset
 ): { x: number; y: number; vx: number; vy: number } {
   const { vx: nextVx, vy: nextVy } = stepTankDriveVelocity(
     vx,
@@ -340,7 +357,8 @@ function stepPredictedTankMotion(
     angle,
     moveY,
     dtSec,
-    speedMultiplier
+    speedMultiplier,
+    tankDrift
   );
   const frameSteps = dtSec * PHYSICS_TICK_HZ;
   const nextX = x + nextVx * frameSteps;
@@ -457,6 +475,7 @@ export function GameCanvas({
   const traumaRef = useRef<number>(0);
   const goalFlashRef = useRef<number>(0);
   const victoryRef = useRef<VictorySequenceState>(createInitialVictoryState());
+  const activeEmotesRef = useRef<Map<string, ActiveEmoteState>>(new Map());
 
   const playersRef = useRef(players);
   playersRef.current = players;
@@ -506,6 +525,47 @@ export function GameCanvas({
   }, []);
 
   useEffect(() => {
+    const unsubscribeEmote = socketClient.onEmote((ev) => {
+      activeEmotesRef.current.set(ev.playerId, {
+        emote: ev.emote,
+        startedAtMs: performance.now(),
+        popped: false,
+      });
+    });
+
+    const handleEmoteKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) {
+        return;
+      }
+      const active = document.activeElement;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          (active as HTMLElement).isContentEditable === true)
+      ) {
+        return;
+      }
+      const emote = EMOTE_KEY_MAP[e.code];
+      if (!emote) {
+        return;
+      }
+      const snap = socketClient.getLatestSnapshot();
+      if (snap?.mode !== 'tank' || snap.phase !== 'playing') {
+        return;
+      }
+      soundEngine.unlock();
+      socketClient.sendEmote(emote);
+    };
+
+    window.addEventListener('keydown', handleEmoteKeyDown);
+    return () => {
+      unsubscribeEmote();
+      window.removeEventListener('keydown', handleEmoteKeyDown);
+    };
+  }, []);
+
+  useEffect(() => {
     let rafId = 0;
     let lastTimeMs = performance.now();
 
@@ -531,6 +591,8 @@ export function GameCanvas({
 
         if (snapshot) {
           const tankSpeed = latestSnapshot?.tankSpeed ?? snapshot.tankSpeed ?? TANK_DEFAULT_SPEED;
+          const tankDrift: TankDriftPreset =
+            latestSnapshot?.tankDrift ?? snapshot.tankDrift ?? 'classic';
           const view = getArenaViewBounds(snapshot);
           const scale = Math.min(canvas.width / view.w, canvas.height / view.h);
           const offsetX = (canvas.width - view.w * scale) / 2 - view.x * scale;
@@ -541,6 +603,7 @@ export function GameCanvas({
           if (lastModeRef.current !== snapshot.mode || lastMapIdRef.current !== mapKey) {
             particlesRef.current.clear();
             skidMarksRef.current.clear();
+            activeEmotesRef.current.clear();
             traumaRef.current = 0;
             goalFlashRef.current = 0;
             lastPhaseRef.current = null;
@@ -828,7 +891,8 @@ export function GameCanvas({
                   moveY,
                   dtSec,
                   obstacles,
-                  tankSpeed
+                  tankSpeed,
+                  tankDrift
                 );
                 pred.x = stepped.x;
                 pred.y = stepped.y;
@@ -870,7 +934,8 @@ export function GameCanvas({
                         entry.moveY,
                         entry.dtSec,
                         obstacles,
-                        tankSpeed
+                        tankSpeed,
+                        tankDrift
                       );
                       reconX = sim.x;
                       reconY = sim.y;
@@ -1047,6 +1112,75 @@ export function GameCanvas({
             ctx.translate(-camX, -camY);
           }
 
+          const tankEmotesMap = new Map<string, ActiveTankEmoteVisual>();
+          if (renderSnapshot.mode === 'tank' && activeEmotesRef.current.size > 0) {
+            for (const [playerId, entry] of activeEmotesRef.current) {
+              const elapsed = Math.max(0, nowMs - entry.startedAtMs);
+              if (elapsed >= EMOTE_DURATION_MS) {
+                activeEmotesRef.current.delete(playerId);
+                continue;
+              }
+              const u = Math.min(1, elapsed / EMOTE_DURATION_MS);
+
+              if (entry.emote === 'spin') {
+                const eased =
+                  u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+                tankEmotesMap.set(playerId, {
+                  spinOffsetRad: eased * Math.PI * 2,
+                  scale: 1 + 0.06 * Math.sin(u * Math.PI),
+                  yOffset: 0,
+                  treadSpin: 5,
+                });
+              } else if (entry.emote === 'hop') {
+                const bounce = Math.abs(Math.sin(u * Math.PI * 2));
+                tankEmotesMap.set(playerId, {
+                  spinOffsetRad: 0,
+                  scale: 1 + bounce * 0.12,
+                  yOffset: -bounce * 9,
+                  treadSpin: 0,
+                });
+              } else if (entry.emote === 'wave') {
+                tankEmotesMap.set(playerId, {
+                  spinOffsetRad: Math.sin(u * Math.PI * 4) * 0.36 * (1 - u * 0.2),
+                  scale: 1,
+                  yOffset: 0,
+                  treadSpin: 0,
+                });
+              } else if (entry.emote === 'salute') {
+                if (u >= 0.12 && !entry.popped) {
+                  entry.popped = true;
+                  const tank = renderSnapshot.entities.find(
+                    (e) =>
+                      e.kind === 'tank' &&
+                      (e.ownerId === playerId || e.id === playerId) &&
+                      e.hp !== 0
+                  );
+                  if (tank) {
+                    triggerTankRecoil(tank.id);
+                    const muzzleOffset = (tank.radius ?? TANK_CONFIG.radius) * 1.65;
+                    const muzzleX = tank.x + Math.cos(tank.angle) * muzzleOffset;
+                    const muzzleY = tank.y + Math.sin(tank.angle) * muzzleOffset;
+                    const accentColor =
+                      tank.color ??
+                      playersRef.current.find((p) => p.id === playerId)?.color;
+                    particlesRef.current.spawnMuzzleConfettiPop(
+                      muzzleX,
+                      muzzleY,
+                      tank.angle,
+                      accentColor
+                    );
+                  }
+                }
+                tankEmotesMap.set(playerId, {
+                  spinOffsetRad: 0,
+                  scale: 1 + 0.08 * Math.sin(u * Math.PI),
+                  yOffset: 0,
+                  treadSpin: 0,
+                });
+              }
+            }
+          }
+
           drawArena(
             ctx,
             renderSnapshot,
@@ -1057,7 +1191,8 @@ export function GameCanvas({
             localSoccerAim,
             skidMarksRef.current,
             goalFlashRef.current,
-            victoryDance
+            victoryDance,
+            tankEmotesMap.size > 0 ? tankEmotesMap : undefined
           );
           ctx.restore();
 

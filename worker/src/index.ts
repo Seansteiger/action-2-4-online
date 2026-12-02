@@ -4,6 +4,7 @@ import {
   type GameModeId,
   type PlayerInput,
   type RoomSettings,
+  type VoiceSignalPayload,
 } from '@action24/shared';
 import { RoomManager } from '../../server/src/RoomManager.js';
 
@@ -214,6 +215,30 @@ export class GameServerDO extends DurableObject<Env> {
       case SOCKET_EVENTS.PLAYER_INPUT: {
         if (payload && typeof payload === 'object') {
           this.roomManager.applyInput(socketId, payload as unknown as PlayerInput);
+        }
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_EMOTE: {
+        this.roomManager.triggerEmote(socketId, payload?.emote);
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_CHAT: {
+        this.roomManager.sendChat(socketId, payload?.text);
+        break;
+      }
+      case SOCKET_EVENTS.VOICE_STATE: {
+        this.roomManager.setVoiceState(
+          socketId,
+          Boolean(payload?.joined),
+          Boolean(payload?.muted)
+        );
+        break;
+      }
+      case SOCKET_EVENTS.VOICE_SIGNAL: {
+        const targetId = typeof payload?.targetId === 'string' ? payload.targetId : '';
+        const signal = payload?.signal as VoiceSignalPayload | undefined;
+        if (targetId && signal) {
+          this.roomManager.relayVoiceSignal(socketId, targetId, signal);
         }
         break;
       }

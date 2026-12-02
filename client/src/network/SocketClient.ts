@@ -1,6 +1,7 @@
 import { io, type Socket } from 'socket.io-client';
 import {
   lerpAngle,
+  type ChatMessage,
   type ClientToServerEvents,
   type EntityState,
   type GameModeId,
@@ -10,6 +11,10 @@ import {
   type RoomState,
   SOCKET_EVENTS,
   type ServerToClientEvents,
+  type TankEmoteEvent,
+  type TankEmoteId,
+  type VoicePeerState,
+  type VoiceSignalPayload,
 } from '@action24/shared';
 
 export { lerpAngle };
@@ -42,6 +47,12 @@ export class SocketClient {
   private snapshotListeners = new Set<(snapshot: GameSnapshot) => void>();
   private errorListeners = new Set<(message: string) => void>();
   private connectionListeners = new Set<(connected: boolean) => void>();
+  private emoteListeners = new Set<(ev: TankEmoteEvent) => void>();
+  private chatListeners = new Set<(msg: ChatMessage) => void>();
+  private voicePeersListeners = new Set<(peers: VoicePeerState[]) => void>();
+  private voiceSignalListeners = new Set<
+    (payload: { fromId: string; signal: VoiceSignalPayload }) => void
+  >();
 
   private snapshotBuffer: GameSnapshot[] = [];
   private lastRoomState: RoomState | null = null;
@@ -95,6 +106,22 @@ export class SocketClient {
 
     socket.on(SOCKET_EVENTS.ROOM_ERROR, ({ message }) => {
       this.handleError(message);
+    });
+
+    socket.on(SOCKET_EVENTS.ROOM_EMOTE_EVENT, (ev) => {
+      this.handleEmoteEvent(ev);
+    });
+
+    socket.on(SOCKET_EVENTS.ROOM_CHAT_MESSAGE, (msg) => {
+      this.handleChatMessage(msg);
+    });
+
+    socket.on(SOCKET_EVENTS.VOICE_PEERS, (payload) => {
+      this.handleVoicePeers(Array.isArray(payload?.peers) ? payload.peers : []);
+    });
+
+    socket.on(SOCKET_EVENTS.VOICE_SIGNAL, (payload) => {
+      this.handleVoiceSignal(payload);
     });
 
     this.socket = socket;
@@ -189,6 +216,22 @@ export class SocketClient {
 
   rematch(): void {
     this.emitEvent(SOCKET_EVENTS.ROOM_REMATCH);
+  }
+
+  sendEmote(emote: TankEmoteId): void {
+    this.emitEvent(SOCKET_EVENTS.ROOM_EMOTE, { emote });
+  }
+
+  sendChat(text: string): void {
+    this.emitEvent(SOCKET_EVENTS.ROOM_CHAT, { text });
+  }
+
+  setVoiceState(joined: boolean, muted: boolean): void {
+    this.emitEvent(SOCKET_EVENTS.VOICE_STATE, { joined, muted });
+  }
+
+  sendVoiceSignal(targetId: string, signal: VoiceSignalPayload): void {
+    this.emitEvent(SOCKET_EVENTS.VOICE_SIGNAL, { targetId, signal });
   }
 
   sendInput(input: PlayerInput): void {
@@ -293,6 +336,20 @@ export class SocketClient {
           this.handleError(payload?.message ?? 'Unknown server error.');
           break;
         }
+        case SOCKET_EVENTS.ROOM_EMOTE_EVENT:
+          this.handleEmoteEvent(msg.d as TankEmoteEvent);
+          break;
+        case SOCKET_EVENTS.ROOM_CHAT_MESSAGE:
+          this.handleChatMessage(msg.d as ChatMessage);
+          break;
+        case SOCKET_EVENTS.VOICE_PEERS: {
+          const payload = msg.d as { peers?: VoicePeerState[] } | undefined;
+          this.handleVoicePeers(Array.isArray(payload?.peers) ? payload.peers : []);
+          break;
+        }
+        case SOCKET_EVENTS.VOICE_SIGNAL:
+          this.handleVoiceSignal(msg.d as { fromId: string; signal: VoiceSignalPayload });
+          break;
         default:
           break;
       }
@@ -375,6 +432,33 @@ export class SocketClient {
     }
   }
 
+  private handleEmoteEvent(ev: TankEmoteEvent): void {
+    if (!ev) return;
+    for (const cb of this.emoteListeners) {
+      cb(ev);
+    }
+  }
+
+  private handleChatMessage(msg: ChatMessage): void {
+    if (!msg) return;
+    for (const cb of this.chatListeners) {
+      cb(msg);
+    }
+  }
+
+  private handleVoicePeers(peers: VoicePeerState[]): void {
+    for (const cb of this.voicePeersListeners) {
+      cb(peers);
+    }
+  }
+
+  private handleVoiceSignal(payload: { fromId: string; signal: VoiceSignalPayload }): void {
+    if (!payload) return;
+    for (const cb of this.voiceSignalListeners) {
+      cb(payload);
+    }
+  }
+
   onRoomState(cb: (state: RoomState) => void): () => void {
     this.roomStateListeners.add(cb);
     return () => {
@@ -407,6 +491,36 @@ export class SocketClient {
     this.connectionListeners.add(cb);
     return () => {
       this.connectionListeners.delete(cb);
+    };
+  }
+
+  onEmote(cb: (ev: TankEmoteEvent) => void): () => void {
+    this.emoteListeners.add(cb);
+    return () => {
+      this.emoteListeners.delete(cb);
+    };
+  }
+
+  onChat(cb: (msg: ChatMessage) => void): () => void {
+    this.chatListeners.add(cb);
+    return () => {
+      this.chatListeners.delete(cb);
+    };
+  }
+
+  onVoicePeers(cb: (peers: VoicePeerState[]) => void): () => void {
+    this.voicePeersListeners.add(cb);
+    return () => {
+      this.voicePeersListeners.delete(cb);
+    };
+  }
+
+  onVoiceSignal(
+    cb: (payload: { fromId: string; signal: VoiceSignalPayload }) => void
+  ): () => void {
+    this.voiceSignalListeners.add(cb);
+    return () => {
+      this.voiceSignalListeners.delete(cb);
     };
   }
 

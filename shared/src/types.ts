@@ -3,6 +3,7 @@ import type {
   RaceTrackId,
   RoomSettings,
   SoccerGoalSize,
+  TankDriftPreset,
   TankMapId,
 } from './constants.js';
 
@@ -26,6 +27,7 @@ export interface PlayerInput {
   moveY: number;
   action: boolean;
   desiredAngle?: number;
+  fireAngle?: number;
   aimAngle?: number;
   aimPower?: number;
   flickAngle?: number;
@@ -142,6 +144,7 @@ export interface GameSnapshot {
   soccerGoalSize?: SoccerGoalSize;
   reloadDurationMs?: number;
   tankSpeed?: number;
+  tankDrift?: TankDriftPreset;
   totalLaps?: number;
   raceHandling?: RaceHandlingPreset;
   teamMode?: boolean;
@@ -155,6 +158,39 @@ export interface RoomState {
   phase: RoomPhase;
   settings: RoomSettings;
   players: PlayerInfo[];
+}
+
+export type TankEmoteId = 'spin' | 'hop' | 'wave' | 'salute';
+
+export interface TankEmoteEvent {
+  playerId: string;
+  emote: TankEmoteId;
+  timestamp: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  playerId: string;
+  playerName: string;
+  playerColor: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface VoicePeerState {
+  playerId: string;
+  joined: boolean;
+  muted: boolean;
+}
+
+export interface VoiceSignalPayload {
+  type: 'offer' | 'answer' | 'ice';
+  sdp?: string;
+  candidate?: {
+    candidate: string;
+    sdpMid?: string | null;
+    sdpMLineIndex?: number | null;
+  };
 }
 
 export const SOCKET_EVENTS = {
@@ -172,6 +208,13 @@ export const SOCKET_EVENTS = {
   ROOM_STATE: 'room:state',
   GAME_SNAPSHOT: 'game:snapshot',
   ROOM_ERROR: 'room:error',
+  ROOM_EMOTE: 'room:emote',
+  ROOM_EMOTE_EVENT: 'room:emoteEvent',
+  ROOM_CHAT: 'room:chat',
+  ROOM_CHAT_MESSAGE: 'room:chatMessage',
+  VOICE_STATE: 'voice:state',
+  VOICE_PEERS: 'voice:peers',
+  VOICE_SIGNAL: 'voice:signal',
 } as const;
 
 export interface ClientToServerEvents {
@@ -186,10 +229,18 @@ export interface ClientToServerEvents {
   'room:start': () => void;
   'room:rematch': () => void;
   'player:input': (input: PlayerInput) => void;
+  [SOCKET_EVENTS.ROOM_EMOTE]: (payload: { emote: TankEmoteId }) => void;
+  [SOCKET_EVENTS.ROOM_CHAT]: (payload: { text: string }) => void;
+  [SOCKET_EVENTS.VOICE_STATE]: (payload: { joined: boolean; muted: boolean }) => void;
+  [SOCKET_EVENTS.VOICE_SIGNAL]: (payload: { targetId: string; signal: VoiceSignalPayload }) => void;
 }
 
 export interface ServerToClientEvents {
   'room:state': (state: RoomState) => void;
   'game:snapshot': (snapshot: GameSnapshot) => void;
   'room:error': (payload: { message: string }) => void;
+  [SOCKET_EVENTS.ROOM_EMOTE_EVENT]: (payload: TankEmoteEvent) => void;
+  [SOCKET_EVENTS.ROOM_CHAT_MESSAGE]: (payload: ChatMessage) => void;
+  [SOCKET_EVENTS.VOICE_PEERS]: (payload: { peers: VoicePeerState[] }) => void;
+  [SOCKET_EVENTS.VOICE_SIGNAL]: (payload: { fromId: string; signal: VoiceSignalPayload }) => void;
 }

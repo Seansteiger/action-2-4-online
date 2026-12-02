@@ -49,9 +49,43 @@ export const TANK_SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 export type TankSpeedMultiplier = (typeof TANK_SPEED_OPTIONS)[number];
 export const TANK_REFERENCE_SPEED = 1.5;
 export const TANK_DEFAULT_SPEED: TankSpeedMultiplier = 1.5;
+export type TankDriftPreset = 'tight' | 'classic' | 'drift';
 export type SoccerGoalSize = 'big' | 'small';
 export type RaceTrackId = 'speedway' | 'canyon_hairpin' | 'technical_gp' | 'serpent_circuit';
 export type RaceHandlingPreset = 'formula' | 'balanced' | 'rally';
+
+export const TANK_DRIFT_CONFIG: Record<
+  TankDriftPreset,
+  {
+    label: string;
+    accelBlend: number;
+    lateralGrip: number;
+    coastDrag: number;
+    brakeBlend: number;
+  }
+> = {
+  tight: {
+    label: 'Tight',
+    accelBlend: 0.24,
+    lateralGrip: 0.42,
+    coastDrag: 0.84,
+    brakeBlend: 0.34,
+  },
+  classic: {
+    label: 'Classic',
+    accelBlend: 0.17,
+    lateralGrip: 0.28,
+    coastDrag: 0.90,
+    brakeBlend: 0.28,
+  },
+  drift: {
+    label: 'Drift',
+    accelBlend: 0.115,
+    lateralGrip: 0.11,
+    coastDrag: 0.948,
+    brakeBlend: 0.22,
+  },
+};
 
 export const SOCCER_GOAL_HEIGHTS: Record<SoccerGoalSize, number> = {
   big: 210,
@@ -64,6 +98,7 @@ export interface RoomSettings {
   tankWinScore: number;
   tankReloadMs: TankReloadMs;
   tankSpeed: TankSpeedMultiplier;
+  tankDrift: TankDriftPreset;
   soccerWinScore: number;
   soccerGoalSize: SoccerGoalSize;
   raceTrack: RaceTrackId;
@@ -77,6 +112,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   tankWinScore: 7,
   tankReloadMs: 4000,
   tankSpeed: TANK_DEFAULT_SPEED,
+  tankDrift: 'classic',
   soccerWinScore: 7,
   soccerGoalSize: 'big',
   raceTrack: 'speedway',
@@ -127,16 +163,29 @@ export function stepTankDriveVelocity(
   angle: number,
   throttle: number,
   dtSec: number,
-  speedMultiplier: number = TANK_DEFAULT_SPEED
+  speedMultiplier: number = TANK_DEFAULT_SPEED,
+  driftPreset: TankDriftPreset = 'classic'
 ): { vx: number; vy: number } {
+  const cfg = TANK_DRIFT_CONFIG[driftPreset] ?? TANK_DRIFT_CONFIG.classic;
   const frameSteps = Math.max(0.01, dtSec * PHYSICS_TICK_HZ);
   const deadzone = TANK_CONFIG.inputDeadzone;
 
+  const fwdX = Math.cos(angle);
+  const fwdY = Math.sin(angle);
+  const rightX = -fwdY;
+  const rightY = fwdX;
+
+  const curFwd = curVx * fwdX + curVy * fwdY;
+  const curLat = curVx * rightX + curVy * rightY;
+
   if (Math.abs(throttle) <= deadzone) {
-    // Coasting on built-up momentum with smooth exponential drag
-    const drag = Math.pow(TANK_CONFIG.coastDrag, frameSteps);
-    const nextVx = curVx * drag;
-    const nextVy = curVy * drag;
+    // Coasting on built-up momentum: forward glides smoothly, lateral slip settles cleanly
+    const fwdDrag = Math.pow(cfg.coastDrag, frameSteps);
+    const latDrag = Math.pow(Math.max(0.65, cfg.coastDrag - 0.08), frameSteps);
+    const nextFwd = curFwd * fwdDrag;
+    const nextLat = curLat * latDrag;
+    const nextVx = fwdX * nextFwd + rightX * nextLat;
+    const nextVy = fwdY * nextFwd + rightY * nextLat;
     if (Math.hypot(nextVx, nextVy) < TANK_CONFIG.stopSpeedThreshold) {
       return { vx: 0, vy: 0 };
     }
@@ -144,21 +193,23 @@ export function stepTankDriveVelocity(
   }
 
   const speedScale = getTankSpeedScale(speedMultiplier);
-  const spd =
+  const targetFwd =
     throttle > 0
       ? throttle * TANK_CONFIG.forwardSpeed * speedScale
       : throttle * TANK_CONFIG.reverseSpeed * speedScale;
-  const targetVx = Math.cos(angle) * spd;
-  const targetVy = Math.sin(angle) * spd;
 
-  // Use stronger bite when actively braking/reversing against existing momentum
-  const dot = curVx * targetVx + curVy * targetVy;
-  const baseBlend = dot < -0.15 ? TANK_CONFIG.brakeBlend : TANK_CONFIG.accelBlend;
-  const stepBlend = 1 - Math.pow(1 - baseBlend, frameSteps);
+  // Use stronger brake blend when actively reversing against forward momentum
+  const isBraking = curFwd * targetFwd < -0.15;
+  const fwdRate = isBraking ? cfg.brakeBlend : cfg.accelBlend;
+  const fwdBlend = 1 - Math.pow(1 - fwdRate, frameSteps);
+  const latBlend = 1 - Math.pow(1 - cfg.lateralGrip, frameSteps);
+
+  const nextFwd = curFwd + (targetFwd - curFwd) * fwdBlend;
+  const nextLat = curLat * (1 - latBlend);
 
   return {
-    vx: curVx + (targetVx - curVx) * stepBlend,
-    vy: curVy + (targetVy - curVy) * stepBlend,
+    vx: fwdX * nextFwd + rightX * nextLat,
+    vy: fwdY * nextFwd + rightY * nextLat,
   };
 }
 

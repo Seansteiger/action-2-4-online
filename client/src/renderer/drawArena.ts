@@ -36,6 +36,13 @@ export interface VictoryDanceVisual {
   treadSpin: number;  // extra tread scroll speed during dance
 }
 
+export interface ActiveTankEmoteVisual {
+  spinOffsetRad: number;  // visual hull/turret spin or wiggle overlay
+  scale: number;          // visual hop/squash scale
+  yOffset: number;        // subtle vertical hop lift (px)
+  treadSpin: number;      // extra tread speed during trick
+}
+
 interface Particle {
   x: number;
   y: number;
@@ -1048,22 +1055,29 @@ function drawTank(
   player: PlayerInfo | undefined,
   isLocal: boolean,
   dtSec: number,
-  victoryDance?: VictoryDanceVisual
+  victoryDance?: VictoryDanceVisual,
+  emoteVisual?: ActiveTankEmoteVisual
 ): void {
   if (tank.hp === 0) return;
 
   const isVictoryWinner = Boolean(
     victoryDance && (tank.id === victoryDance.winnerId || tank.ownerId === victoryDance.winnerId)
   );
+  const activeEmote = !isVictoryWinner ? emoteVisual : undefined;
   const r = tank.radius ?? TANK_CONFIG.radius;
   const hullW = tank.width ?? TANK_CONFIG.hullWidth;
   const hullH = tank.height ?? TANK_CONFIG.hullHeight;
   const color = tank.color ?? player?.color ?? '#DC2626';
   const speed = Math.hypot(tank.vx, tank.vy);
 
-  // Track caterpillar tread scrolling proportional to speed (plus victory dance churn)
+  // Track caterpillar tread scrolling proportional to speed (plus victory dance / emote churn)
   const prevTread = tankTreadOffsets.get(tank.id) ?? 0;
-  const extraTread = isVictoryWinner && victoryDance ? victoryDance.treadSpin * dtSec * 36 : 0;
+  const extraTread =
+    isVictoryWinner && victoryDance
+      ? victoryDance.treadSpin * dtSec * 36
+      : activeEmote
+        ? activeEmote.treadSpin * dtSec * 36
+        : 0;
   const nextTread = (prevTread + speed * dtSec * 36 + extraTread) % 7;
   tankTreadOffsets.set(tank.id, nextTread);
 
@@ -1093,10 +1107,22 @@ function drawTank(
   ctx.translate(tank.x, tank.y);
 
   ctx.save();
-  if (isVictoryWinner && victoryDance && victoryDance.scale !== 1) {
-    ctx.scale(victoryDance.scale, victoryDance.scale);
+  if (isVictoryWinner && victoryDance) {
+    if (victoryDance.scale !== 1) {
+      ctx.scale(victoryDance.scale, victoryDance.scale);
+    }
+    ctx.rotate(tank.angle);
+  } else if (activeEmote) {
+    if (activeEmote.yOffset !== 0) {
+      ctx.translate(0, activeEmote.yOffset);
+    }
+    if (activeEmote.scale !== 1) {
+      ctx.scale(activeEmote.scale, activeEmote.scale);
+    }
+    ctx.rotate(tank.angle + activeEmote.spinOffsetRad);
+  } else {
+    ctx.rotate(tank.angle);
   }
-  ctx.rotate(tank.angle);
 
   // 1. Ground contact shadow
   ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
@@ -1914,7 +1940,8 @@ export function drawArena(
   localSoccerAim?: SoccerAimPreview | null,
   skidMarks?: SkidMarkSystem,
   goalFlashIntensity = 0,
-  victoryDance?: VictoryDanceVisual
+  victoryDance?: VictoryDanceVisual,
+  tankEmotes?: ReadonlyMap<string, ActiveTankEmoteVisual>
 ): void {
   const nowMs = performance.now();
   const atlas = getAtlas(ctx);
@@ -1996,7 +2023,9 @@ export function drawArena(
     const local = isLocalEntity(actor, localPlayerId);
 
     if (actor.kind === 'tank') {
-      drawTank(ctx, actor, player, local, dtSec, victoryDance);
+      const emoteVisual =
+        tankEmotes?.get(actor.ownerId ?? actor.id) ?? tankEmotes?.get(actor.id);
+      drawTank(ctx, actor, player, local, dtSec, victoryDance, emoteVisual);
     } else if (actor.kind === 'soccer_player') {
       drawSoccerPlayer(ctx, actor, player, local, localSoccerAim);
     } else if (actor.kind === 'car') {

@@ -21,6 +21,7 @@ import {
   type PlayerMatchStats,
   type RoomPhase,
   type RoomSettings,
+  type TankDriftPreset,
   type TankMapDef,
   type Vec2,
 } from '@action24/shared';
@@ -107,6 +108,7 @@ const BULLET_SUBSTEPS = 4;
 const MAX_TRAIL_VERTICES = 10;
 const SELF_HIT_GRACE_MS = 180;
 const ROUND_CHECK_GRACE_MS = 220;
+const MAX_FIRE_ANGLE_CORRECTION = 0.55;
 
 function normalizeAngle(angle: number): number {
   let a = angle;
@@ -264,6 +266,7 @@ export class TankMode implements IGameMode {
   private winScore: number = TANK_CONFIG.defaultWinScore;
   private reloadDurationMs: number = TANK_CONFIG.reloadDurationMs;
   private speedMultiplier: number = TANK_DEFAULT_SPEED;
+  private driftPreset: TankDriftPreset = 'classic';
   private teamScores: [number, number] = [0, 0];
   private roundBanner: string | undefined;
   private roundPauseTimerMs = 0;
@@ -272,6 +275,7 @@ export class TankMode implements IGameMode {
   private walls: WallCollider[] = [];
   private wallBodies: Matter.Body[] = [];
   private tanks = new Map<string, TankState>();
+  private lastSpawnIndices = new Map<string, number>();
   private bullets: BulletSimState[] = [];
   private bulletSeq = 0;
   private stepEvents: GameEvent[] = [];
@@ -289,6 +293,12 @@ export class TankMode implements IGameMode {
     this.speedMultiplier = Number.isFinite(resolved.tankSpeed)
       ? resolved.tankSpeed
       : TANK_DEFAULT_SPEED;
+    this.driftPreset =
+      resolved.tankDrift === 'tight' ||
+      resolved.tankDrift === 'classic' ||
+      resolved.tankDrift === 'drift'
+        ? resolved.tankDrift
+        : 'classic';
 
     this.engine = Matter.Engine.create();
     this.engine.gravity.x = 0;
@@ -297,6 +307,7 @@ export class TankMode implements IGameMode {
     this.walls = [];
     this.wallBodies = [];
     this.tanks.clear();
+    this.lastSpawnIndices.clear();
     this.bullets = [];
     this.bulletSeq = 0;
     this.teamScores = [0, 0];
@@ -453,10 +464,101 @@ export class TankMode implements IGameMode {
     }
   }
 
+  private assignRandomizedSpawns(
+    playerIds: string[]
+  ): Map<string, { x: number; y: number; angle: number; index: number }> {
+    const result = new Map<string, { x: number; y: number; angle: number; index: number }>();
+    const spawns = this.mapDef.spawns;
+    const totalSpawns = spawns.length;
+    const count = playerIds.length;
+    if (count === 0 || totalSpawns === 0) return result;
+
+    if (count > totalSpawns) {
+      const pool = Array.from({ length: totalSpawns }, (_, idx) => idx);
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = pool[i];
+        pool[i] = pool[j];
+        pool[j] = tmp;
+      }
+      for (let i = 0; i < count; i++) {
+        const idx = pool[i % totalSpawns];
+        const spawn = spawns[idx];
+        const id = playerIds[i];
+        this.lastSpawnIndices.set(id, idx);
+        result.set(id, { x: spawn.x, y: spawn.y, angle: spawn.angle, index: idx });
+      }
+      return result;
+    }
+
+    // Enumerate all exact ordered permutations of `count` distinct spawn indices
+    // (e.g. for 4 classic corners: P(4,2)=12, P(4,3)=24, P(4,4)=24).
+    const permutations: number[][] = [];
+    const current: number[] = [];
+    const used = new Array<boolean>(totalSpawns).fill(false);
+
+    const buildPerms = () => {
+      if (current.length === count) {
+        permutations.push([...current]);
+        return;
+      }
+      for (let idx = 0; idx < totalSpawns; idx++) {
+        if (used[idx]) continue;
+        used[idx] = true;
+        current.push(idx);
+        buildPerms();
+        current.pop();
+        used[idx] = false;
+      }
+    };
+    buildPerms();
+
+    const evaluated = permutations.map((assigned) => {
+      let minPairDist = count <= 1 ? 0 : Infinity;
+      for (let i = 0; i < count; i++) {
+        const si = spawns[assigned[i]];
+        for (let j = i + 1; j < count; j++) {
+          const sj = spawns[assigned[j]];
+          const d = Math.hypot(si.x - sj.x, si.y - sj.y);
+          if (d < minPairDist) minPairDist = d;
+        }
+      }
+
+      let repeatCount = 0;
+      for (let i = 0; i < count; i++) {
+        if (this.lastSpawnIndices.get(playerIds[i]) === assigned[i]) {
+          repeatCount += 1;
+        }
+      }
+
+      return { assigned, minPairDist, repeatCount };
+    });
+
+    const globalMaxMinPairDist = Math.max(...evaluated.map((c) => c.minPairDist));
+    const farthestApart = evaluated.filter(
+      (c) => c.minPairDist >= globalMaxMinPairDist * 0.88
+    );
+
+    const minRepeats = Math.min(...farthestApart.map((c) => c.repeatCount));
+    const bestPool = farthestApart.filter((c) => c.repeatCount === minRepeats);
+    const chosenCandidate = bestPool[Math.floor(Math.random() * bestPool.length)];
+
+    for (let i = 0; i < count; i++) {
+      const idx = chosenCandidate.assigned[i];
+      const spawn = spawns[idx];
+      const id = playerIds[i];
+      this.lastSpawnIndices.set(id, idx);
+      result.set(id, { x: spawn.x, y: spawn.y, angle: spawn.angle, index: idx });
+    }
+
+    return result;
+  }
+
   private spawnTanks(players: PlayerInfo[]): void {
     const spawns = this.mapDef.spawns;
+    const assignedSpawns = this.assignRandomizedSpawns(players.map((p) => p.id));
     for (const player of players) {
-      const spawn = spawns[player.slot % spawns.length];
+      const spawn = assignedSpawns.get(player.id) ?? spawns[player.slot % spawns.length];
       const color = this.teamMode ? TEAM_COLORS[player.team] : player.color;
 
       const body = Matter.Bodies.circle(spawn.x, spawn.y, TANK_CONFIG.radius, {
@@ -500,8 +602,10 @@ export class TankMode implements IGameMode {
     this.pendingRoundCheckMs = null;
 
     const spawns = this.mapDef.spawns;
+    const assignedSpawns = this.assignRandomizedSpawns(Array.from(this.tanks.keys()));
     for (const tank of this.tanks.values()) {
-      const spawn = spawns[tank.player.slot % spawns.length];
+      const spawn =
+        assignedSpawns.get(tank.player.id) ?? spawns[tank.player.slot % spawns.length];
       tank.alive = true;
       tank.reloadRemainingMs = 0;
       tank.driveVx = 0;
@@ -516,6 +620,7 @@ export class TankMode implements IGameMode {
         moveY: 0,
         action: false,
         desiredAngle: undefined,
+        fireAngle: undefined,
       };
       Matter.Body.setPosition(tank.body, { x: spawn.x, y: spawn.y });
       Matter.Body.setVelocity(tank.body, { x: 0, y: 0 });
@@ -650,6 +755,10 @@ export class TankMode implements IGameMode {
       desiredAngle:
         typeof input.desiredAngle === 'number' && Number.isFinite(input.desiredAngle)
           ? normalizeAngle(input.desiredAngle)
+          : undefined,
+      fireAngle:
+        typeof input.fireAngle === 'number' && Number.isFinite(input.fireAngle)
+          ? normalizeAngle(input.fireAngle)
           : undefined,
     };
   }
@@ -898,7 +1007,8 @@ export class TankMode implements IGameMode {
         tank.angle,
         throttle,
         dtSec,
-        this.speedMultiplier
+        this.speedMultiplier,
+        this.driftPreset
       );
       tank.driveVx = driveVx;
       tank.driveVy = driveVy;
@@ -915,8 +1025,18 @@ export class TankMode implements IGameMode {
       });
 
       if (tank.input.action && tank.reloadRemainingMs <= 0) {
+        if (tank.input.fireAngle !== undefined && Math.abs(tank.knockbackSpinRemaining) <= 0.002) {
+          const fireDiff = normalizeAngle(tank.input.fireAngle - tank.angle);
+          const appliedDiff = Math.max(
+            -MAX_FIRE_ANGLE_CORRECTION,
+            Math.min(MAX_FIRE_ANGLE_CORRECTION, fireDiff)
+          );
+          tank.angle = normalizeAngle(tank.angle + appliedDiff);
+          Matter.Body.setAngle(tank.body, tank.angle);
+        }
         tank.reloadRemainingMs = this.reloadDurationMs;
         this.spawnBullet(tank);
+        tank.input.fireAngle = undefined;
       }
     }
 
@@ -1020,6 +1140,7 @@ export class TankMode implements IGameMode {
       winScore: this.winScore,
       reloadDurationMs: this.reloadDurationMs,
       tankSpeed: this.speedMultiplier,
+      tankDrift: this.driftPreset,
       teamMode: this.teamMode,
       events: [...this.lastEvents],
     };
@@ -1040,6 +1161,7 @@ export class TankMode implements IGameMode {
     this.walls = [];
     this.wallBodies = [];
     this.tanks.clear();
+    this.lastSpawnIndices.clear();
     this.bullets = [];
   }
 }

@@ -313,13 +313,17 @@ export class InputManager {
     if (this.mode === 'tank') {
       const kb = this.getKeyboardAxes();
       const { moveX, moveY } = this.getCurrentTankInput();
+      const action = kb.action || this.virtualAction;
 
       return {
         moveX,
         moveY,
-        action: kb.action || this.virtualAction,
+        action,
         ...(this.predictedTankAngle !== undefined
-          ? { desiredAngle: this.predictedTankAngle }
+          ? {
+              desiredAngle: this.predictedTankAngle,
+              ...(action ? { fireAngle: this.predictedTankAngle } : {}),
+            }
           : {}),
       };
     }
@@ -475,7 +479,9 @@ export class InputManager {
       return;
     }
     const current = this.getCurrentInput();
+    const actionTriggered = current.action && !this.lastSentAction;
     if (
+      actionTriggered ||
       current.moveX !== this.lastSentMoveX ||
       current.moveY !== this.lastSentMoveY ||
       current.action !== this.lastSentAction
