@@ -4,6 +4,7 @@ import {
   DEFAULT_ROOM_SETTINGS,
   MAX_PLAYERS,
   MIN_PLAYERS,
+  PLAYER_COLOR_NAMES,
   PLAYER_COLORS,
   RACE_HANDLING_CONFIG,
   RACE_TRACKS,
@@ -28,6 +29,7 @@ export interface LobbyScreenProps {
 }
 
 const NAME_STORAGE_KEY = 'action24_player_name';
+const COLOR_STORAGE_KEY = 'action24_player_color';
 const TANK_MAP_IDS: readonly TankMapId[] = [
   'rocks',
   'big_block',
@@ -66,6 +68,18 @@ function getInitialName(): string {
     // Ignore storage errors in restricted environments
   }
   return 'Player';
+}
+
+function getInitialColor(): string {
+  try {
+    const saved = window.localStorage.getItem(COLOR_STORAGE_KEY);
+    if (saved && (PLAYER_COLORS as readonly string[]).includes(saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+  return PLAYER_COLORS[0];
 }
 
 function getInitialRoomCode(): string {
@@ -265,6 +279,89 @@ function SettingPillGroup<T extends string | number | boolean>({
   );
 }
 
+function ColorSwatchPicker({
+  label,
+  selectedColor,
+  takenColors,
+  disabled = false,
+  compactGrid = false,
+  onSelect,
+}: {
+  label: string;
+  selectedColor: string;
+  takenColors?: ReadonlySet<string>;
+  disabled?: boolean;
+  compactGrid?: boolean;
+  onSelect: (hex: string) => void;
+}): JSX.Element {
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-xs font-semibold text-[#A8A29E]">{label}</span>
+      <div
+        role="radiogroup"
+        aria-label={label}
+        className={
+          compactGrid
+            ? 'grid w-fit grid-cols-5 gap-2'
+            : 'flex flex-wrap items-center gap-2'
+        }
+      >
+        {PLAYER_COLORS.map((hex) => {
+          const isSelected = hex === selectedColor;
+          const isTaken = Boolean(takenColors?.has(hex));
+          const isDisabled = disabled || isTaken;
+          const colorName = PLAYER_COLOR_NAMES[hex] ?? hex;
+          const useDarkCheck = hex === '#EAB308' || hex === '#94A3B8';
+
+          return (
+            <button
+              key={hex}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              aria-label={colorName}
+              title={isTaken ? 'Taken' : colorName}
+              disabled={isDisabled}
+              onClick={() => {
+                if (!isDisabled) {
+                  onSelect(hex);
+                }
+              }}
+              style={{ backgroundColor: hex }}
+              className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-black/25 transition-[transform,opacity] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5F5F4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#22201D] ${
+                isSelected
+                  ? 'ring-2 ring-[#F5F5F4] ring-offset-2 ring-offset-[#22201D]'
+                  : ''
+              } ${
+                isTaken
+                  ? 'cursor-not-allowed opacity-30'
+                  : disabled
+                    ? 'cursor-not-allowed opacity-50'
+                    : 'cursor-pointer hover:scale-105 active:scale-[0.95]'
+              }`}
+            >
+              {isSelected && (
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke={useDarkCheck ? '#181715' : '#F5F5F4'}
+                  strokeWidth={2.4}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5"
+                >
+                  <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+                </svg>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function LobbyScreen({
   room,
   localPlayerId,
@@ -275,6 +372,7 @@ export function LobbyScreen({
   onLeaveRoom,
 }: LobbyScreenProps): JSX.Element {
   const [name, setName] = useState<string>(getInitialName);
+  const [selectedColor, setSelectedColor] = useState<string>(getInitialColor);
   const [joinCode, setJoinCode] = useState<string>(getInitialRoomCode);
   const [copied, setCopied] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -288,10 +386,19 @@ export function LobbyScreen({
     }
   };
 
+  const handleColorSave = (hex: string): void => {
+    setSelectedColor(hex);
+    try {
+      window.localStorage.setItem(COLOR_STORAGE_KEY, hex);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   const handleCreateRoom = (): void => {
     const cleanName = sanitizeName(name);
     handleNameChange(cleanName);
-    socketClient.createRoom(cleanName);
+    socketClient.createRoom(cleanName, selectedColor);
   };
 
   const handleJoinRoom = (e?: FormEvent): void => {
@@ -302,7 +409,7 @@ export function LobbyScreen({
     }
     const cleanName = sanitizeName(name);
     handleNameChange(cleanName);
-    socketClient.joinRoom(cleanCode, cleanName);
+    socketClient.joinRoom(cleanCode, cleanName, selectedColor);
   };
 
   if (room === null) {
@@ -351,6 +458,12 @@ export function LobbyScreen({
                 className="w-full rounded-[10px] border border-[#3A3631] bg-[#181715] px-3.5 py-2.5 text-base font-semibold text-[#F5F5F4] placeholder-[#A8A29E]/50 outline-none transition-[border-color] duration-150 focus:border-[#D97706]"
               />
             </div>
+
+            <ColorSwatchPicker
+              label="Color"
+              selectedColor={selectedColor}
+              onSelect={handleColorSave}
+            />
 
             <button
               type="button"
@@ -624,6 +737,28 @@ export function LobbyScreen({
                   );
                 })}
               </div>
+
+              {!showTeamBadges && (
+                <div className="mt-1 border-t border-[#332F2B] pt-3">
+                  <ColorSwatchPicker
+                    label="Your Color"
+                    selectedColor={localPlayer?.color ?? selectedColor}
+                    takenColors={
+                      new Set(
+                        room.players
+                          .filter((p) => p.id !== localPlayerId && !p.isBot)
+                          .map((p) => p.color)
+                      )
+                    }
+                    disabled={!connected}
+                    compactGrid={true}
+                    onSelect={(hex) => {
+                      handleColorSave(hex);
+                      socketClient.selectColor(hex);
+                    }}
+                  />
+                </div>
+              )}
             </div>
 
             {isHost && room.players.length < MAX_PLAYERS && (

@@ -8,11 +8,30 @@ export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
 
 export const PLAYER_COLORS = [
-  '#DC2626', // Red
-  '#EAB308', // Yellow
-  '#2563EB', // Blue
-  '#16A34A', // Green
+  '#DC2626', // Crimson Red
+  '#EAB308', // Mustard Gold
+  '#2563EB', // Cobalt Blue
+  '#16A34A', // Emerald Green
+  '#EA580C', // Burnt Orange
+  '#9333EA', // Royal Violet
+  '#0D9488', // Deep Teal
+  '#DB2777', // Berry Rose
+  '#0284C7', // Sky Steel
+  '#94A3B8', // Titanium Silver
 ] as const;
+
+export const PLAYER_COLOR_NAMES: Record<string, string> = {
+  '#DC2626': 'Red',
+  '#EAB308': 'Gold',
+  '#2563EB': 'Blue',
+  '#16A34A': 'Green',
+  '#EA580C': 'Orange',
+  '#9333EA': 'Violet',
+  '#0D9488': 'Teal',
+  '#DB2777': 'Rose',
+  '#0284C7': 'Sky',
+  '#94A3B8': 'Silver',
+};
 
 export const TEAM_COLORS = ['#DC2626', '#2563EB'] as const;
 
@@ -67,6 +86,10 @@ export const TANK_CONFIG = {
   reverseSpeed: 2.3,
   turnRateRadPerSec: 3.6,
   velocityBlend: 0.28,
+  accelBlend: 0.115,
+  coastDrag: 0.945,
+  brakeBlend: 0.22,
+  stopSpeedThreshold: 0.03,
   inputDeadzone: 0.1,
   bulletSpeed: 540, // px/sec
   bulletRadius: 4.5,
@@ -77,6 +100,43 @@ export const TANK_CONFIG = {
   defaultWinScore: 7,
   selfKnockbackSpeed: 7.0,
 } as const;
+
+export function stepTankDriveVelocity(
+  curVx: number,
+  curVy: number,
+  angle: number,
+  throttle: number,
+  dtSec: number
+): { vx: number; vy: number } {
+  const frameSteps = Math.max(0.01, dtSec * PHYSICS_TICK_HZ);
+  const deadzone = TANK_CONFIG.inputDeadzone;
+
+  if (Math.abs(throttle) <= deadzone) {
+    // Coasting on built-up momentum with smooth exponential drag
+    const drag = Math.pow(TANK_CONFIG.coastDrag, frameSteps);
+    const nextVx = curVx * drag;
+    const nextVy = curVy * drag;
+    if (Math.hypot(nextVx, nextVy) < TANK_CONFIG.stopSpeedThreshold) {
+      return { vx: 0, vy: 0 };
+    }
+    return { vx: nextVx, vy: nextVy };
+  }
+
+  const spd =
+    throttle > 0 ? throttle * TANK_CONFIG.forwardSpeed : throttle * TANK_CONFIG.reverseSpeed;
+  const targetVx = Math.cos(angle) * spd;
+  const targetVy = Math.sin(angle) * spd;
+
+  // Use stronger bite when actively braking/reversing against existing momentum
+  const dot = curVx * targetVx + curVy * targetVy;
+  const baseBlend = dot < -0.15 ? TANK_CONFIG.brakeBlend : TANK_CONFIG.accelBlend;
+  const stepBlend = 1 - Math.pow(1 - baseBlend, frameSteps);
+
+  return {
+    vx: curVx + (targetVx - curVx) * stepBlend,
+    vy: curVy + (targetVy - curVy) * stepBlend,
+  };
+}
 
 export const SOCCER_CONFIG = {
   pitchMarginX: 44,

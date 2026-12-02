@@ -162,13 +162,15 @@ export class GameServerDO extends DurableObject<Env> {
     switch (msg.e) {
       case SOCKET_EVENTS.ROOM_CREATE: {
         const name = typeof payload?.name === 'string' ? payload.name : '';
-        this.roomManager.createRoom(socketId, name);
+        const color = typeof payload?.color === 'string' ? payload.color : undefined;
+        this.roomManager.createRoom(socketId, name, color);
         break;
       }
       case SOCKET_EVENTS.ROOM_JOIN: {
         const code = typeof payload?.code === 'string' ? payload.code : '';
         const name = typeof payload?.name === 'string' ? payload.name : '';
-        this.roomManager.joinRoom(socketId, code, name);
+        const color = typeof payload?.color === 'string' ? payload.color : undefined;
+        this.roomManager.joinRoom(socketId, code, name, color);
         break;
       }
       case SOCKET_EVENTS.ROOM_LEAVE: {
@@ -180,6 +182,11 @@ export class GameServerDO extends DurableObject<Env> {
         if (mode) {
           this.roomManager.selectMode(socketId, mode);
         }
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_SELECT_COLOR: {
+        const color = typeof payload?.color === 'string' ? payload.color : '';
+        this.roomManager.selectColor(socketId, color);
         break;
       }
       case SOCKET_EVENTS.ROOM_UPDATE_SETTINGS: {

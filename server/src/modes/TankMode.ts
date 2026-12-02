@@ -5,6 +5,7 @@ import {
   buildTaperedCapsuleVertices,
   DEFAULT_ROOM_SETTINGS,
   polygonCentroid,
+  stepTankDriveVelocity,
   TANK_CONFIG,
   TANK_MAPS,
   TEAM_COLORS,
@@ -66,6 +67,8 @@ interface TankState {
   angle: number;
   alive: boolean;
   reloadRemainingMs: number;
+  driveVx: number;
+  driveVy: number;
   knockbackVx: number;
   knockbackVy: number;
   knockbackSpinRemaining: number;
@@ -446,7 +449,7 @@ export class TankMode implements IGameMode {
       const body = Matter.Bodies.circle(spawn.x, spawn.y, TANK_CONFIG.radius, {
         friction: 0,
         frictionStatic: 0,
-        frictionAir: 0.15,
+        frictionAir: 0,
         restitution: 0.05,
         inertia: Infinity,
         label: 'tank',
@@ -462,6 +465,8 @@ export class TankMode implements IGameMode {
         angle: spawn.angle,
         alive: true,
         reloadRemainingMs: 0,
+        driveVx: 0,
+        driveVy: 0,
         knockbackVx: 0,
         knockbackVy: 0,
         knockbackSpinRemaining: 0,
@@ -482,6 +487,8 @@ export class TankMode implements IGameMode {
       const spawn = spawns[tank.player.slot % spawns.length];
       tank.alive = true;
       tank.reloadRemainingMs = 0;
+      tank.driveVx = 0;
+      tank.driveVy = 0;
       tank.knockbackVx = 0;
       tank.knockbackVy = 0;
       tank.knockbackSpinRemaining = 0;
@@ -853,17 +860,15 @@ export class TankMode implements IGameMode {
 
       Matter.Body.setAngle(tank.body, tank.angle);
 
-      let targetDriveVx = 0;
-      let targetDriveVy = 0;
-      if (throttle > TANK_CONFIG.inputDeadzone) {
-        const spd = throttle * TANK_CONFIG.forwardSpeed;
-        targetDriveVx = Math.cos(tank.angle) * spd;
-        targetDriveVy = Math.sin(tank.angle) * spd;
-      } else if (throttle < -TANK_CONFIG.inputDeadzone) {
-        const spd = throttle * TANK_CONFIG.reverseSpeed;
-        targetDriveVx = Math.cos(tank.angle) * spd;
-        targetDriveVy = Math.sin(tank.angle) * spd;
-      }
+      const { vx: driveVx, vy: driveVy } = stepTankDriveVelocity(
+        tank.driveVx,
+        tank.driveVy,
+        tank.angle,
+        throttle,
+        dtSec
+      );
+      tank.driveVx = driveVx;
+      tank.driveVy = driveVy;
 
       // Decay knockback impulse cleanly
       tank.knockbackVx *= 0.87;
@@ -871,18 +876,10 @@ export class TankMode implements IGameMode {
       if (Math.abs(tank.knockbackVx) < 0.04) tank.knockbackVx = 0;
       if (Math.abs(tank.knockbackVy) < 0.04) tank.knockbackVy = 0;
 
-      const curVx = tank.body.velocity.x;
-      const curVy = tank.body.velocity.y;
-      const blend = TANK_CONFIG.velocityBlend;
-      const driveVx = curVx + (targetDriveVx - curVx) * blend;
-      const driveVy = curVy + (targetDriveVy - curVy) * blend;
-
-      const totalVx =
-        (Math.abs(driveVx) < 0.02 && targetDriveVx === 0 ? 0 : driveVx) + tank.knockbackVx;
-      const totalVy =
-        (Math.abs(driveVy) < 0.02 && targetDriveVy === 0 ? 0 : driveVy) + tank.knockbackVy;
-
-      Matter.Body.setVelocity(tank.body, { x: totalVx, y: totalVy });
+      Matter.Body.setVelocity(tank.body, {
+        x: driveVx + tank.knockbackVx,
+        y: driveVy + tank.knockbackVy,
+      });
 
       if (tank.input.action && tank.reloadRemainingMs <= 0) {
         tank.reloadRemainingMs = this.reloadDurationMs;
@@ -891,6 +888,17 @@ export class TankMode implements IGameMode {
     }
 
     Matter.Engine.update(this.engine, dtMs);
+
+    // Sync drive velocity to post-collision body velocity (preserving wall slide & stop)
+    // whenever no transient knockback impulse is overriding body.velocity.
+    for (const tank of this.tanks.values()) {
+      if (!tank.alive) continue;
+      if (tank.knockbackVx === 0 && tank.knockbackVy === 0) {
+        tank.driveVx = tank.body.velocity.x;
+        tank.driveVy = tank.body.velocity.y;
+      }
+    }
+
     this.stepBullets(dtMs);
 
     if (this.pendingRoundCheckMs !== null) {

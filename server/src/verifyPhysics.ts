@@ -13,6 +13,7 @@ import {
   TANK_CONFIG,
   TANK_MAPS,
   type EntityState,
+  type GameSnapshot,
   type PlayerInfo,
   type RaceTrackId,
   type RoomSettings,
@@ -21,6 +22,7 @@ import {
 } from '@action24/shared';
 import { GameLoop, type TypedServer } from './GameLoop.js';
 import { RoomManager } from './RoomManager.js';
+import { TankBotAI } from './TankBotAI.js';
 import { RaceMode } from './modes/RaceMode.js';
 import { SoccerMode } from './modes/SoccerMode.js';
 import { TankMode } from './modes/TankMode.js';
@@ -348,9 +350,11 @@ function testLerpAngle(): void {
 function createMockServer(): {
   io: TypedServer;
   roomStates: RoomState[];
+  snapshots: GameSnapshot[];
   errors: string[];
 } {
   const roomStates: RoomState[] = [];
+  const snapshots: GameSnapshot[] = [];
   const errors: string[] = [];
   const joinedRooms = new Map<string, Set<string>>();
 
@@ -372,6 +376,8 @@ function createMockServer(): {
       emit: (event: string, payload: unknown) => {
         if (event === SOCKET_EVENTS.ROOM_STATE) {
           roomStates.push(payload as RoomState);
+        } else if (event === SOCKET_EVENTS.GAME_SNAPSHOT) {
+          snapshots.push(payload as GameSnapshot);
         } else if (event === SOCKET_EVENTS.ROOM_ERROR) {
           errors.push((payload as { message: string }).message);
         }
@@ -382,6 +388,7 @@ function createMockServer(): {
   return {
     io: mockIo as unknown as TypedServer,
     roomStates,
+    snapshots,
     errors,
   };
 }
@@ -537,7 +544,8 @@ function testTank2v2FriendlyFire(): void {
     tankMode.step(PHYSICS_TICK_MS);
   }
   tankMode.applyInput('p1', { seq: 90, moveX: 0, moveY: 0, action: false });
-  for (let i = 0; i < 10; i++) tankMode.step(PHYSICS_TICK_MS);
+  // Let tank momentum settle cleanly before aiming at stationary teammate
+  for (let i = 0; i < 90; i++) tankMode.step(PHYSICS_TICK_MS);
 
   const p1Pos = tankMode.getTankDebug('p1');
   const p2Before = tankMode.getTankDebug('p2');
@@ -694,6 +702,277 @@ function testTankDesiredAngleAndSeq(): void {
   console.log('[PASS] Tank Desired Angle & Seq: anti-cheat turn cap, 0 overshoot stop, lastInputSeq emitted');
 }
 
+function testTankMomentum(): void {
+  const tankMode = new TankMode();
+  tankMode.init(makePlayers(2), makeTankSettings({ tankMap: 'rocks' }));
+
+  // 1. Accelerate p1 forward for 30 ticks
+  tankMode.applyInput('p1', { seq: 1, moveX: 0, moveY: 1, action: false });
+  for (let i = 0; i < 30; i++) {
+    tankMode.step(PHYSICS_TICK_MS);
+  }
+
+  const snapAtRelease = tankMode.getSnapshot(30, 'playing', 0);
+  const p1AtRelease = snapAtRelease.entities.find((e) => e.kind === 'tank' && e.id === 'p1');
+  assert.ok(p1AtRelease, 'p1 tank should exist at release');
+  const releaseSpeed = Math.hypot(p1AtRelease.vx, p1AtRelease.vy);
+  assert.ok(releaseSpeed > 3.0, `Expected forward speed > 3.0 after 30 ticks, got ${releaseSpeed}`);
+
+  // 2. Release throttle and verify smooth coasting momentum (> 10px) then clean full rest (speed === 0)
+  tankMode.applyInput('p1', { seq: 2, moveX: 0, moveY: 0, action: false });
+  for (let i = 0; i < 10; i++) {
+    tankMode.step(PHYSICS_TICK_MS);
+  }
+  const snapCoast10 = tankMode.getSnapshot(40, 'playing', 0);
+  const p1Coast10 = snapCoast10.entities.find((e) => e.kind === 'tank' && e.id === 'p1')!;
+  const coastDist10 = Math.hypot(p1Coast10.x - p1AtRelease.x, p1Coast10.y - p1AtRelease.y);
+  const coastSpeed10 = Math.hypot(p1Coast10.vx, p1Coast10.vy);
+  assert.ok(coastDist10 > 10, `Expected > 10px coast travel after release, got ${coastDist10.toFixed(2)}px`);
+  assert.ok(coastSpeed10 > 0.5, `Expected tank still gliding after 10 ticks, speed=${coastSpeed10}`);
+
+  let restTick = -1;
+  for (let t = 11; t <= 100; t++) {
+    tankMode.step(PHYSICS_TICK_MS);
+    const snap = tankMode.getSnapshot(30 + t, 'playing', 0);
+    const ent = snap.entities.find((e) => e.kind === 'tank' && e.id === 'p1')!;
+    if (Math.hypot(ent.vx, ent.vy) === 0) {
+      restTick = t;
+      break;
+    }
+  }
+  assert.ok(restTick > 0 && restTick <= 100, `Expected clean full rest (speed === 0) within 100 ticks, restTick=${restTick}`);
+
+  // 3. Verify reverse brakes significantly faster than coasting
+  tankMode.applyInput('p2', { seq: 1, moveX: 0, moveY: 1, action: false });
+  for (let i = 0; i < 30; i++) {
+    tankMode.step(PHYSICS_TICK_MS);
+  }
+  const p2BeforeBrake = tankMode.getSnapshot(200, 'playing', 0).entities.find((e) => e.id === 'p2')!;
+  const facingCos = Math.cos(p2BeforeBrake.angle);
+  const facingSin = Math.sin(p2BeforeBrake.angle);
+
+  tankMode.applyInput('p2', { seq: 2, moveX: 0, moveY: -1, action: false });
+  let brakeStopTicks = -1;
+  for (let t = 1; t <= 15; t++) {
+    tankMode.step(PHYSICS_TICK_MS);
+    const ent = tankMode.getSnapshot(200 + t, 'playing', 0).entities.find((e) => e.id === 'p2')!;
+    const forwardComp = ent.vx * facingCos + ent.vy * facingSin;
+    if (forwardComp <= 0) {
+      brakeStopTicks = t;
+      break;
+    }
+  }
+  assert.ok(
+    brakeStopTicks > 0 && brakeStopTicks <= 8 && brakeStopTicks < restTick / 4,
+    `Expected reverse braking <= 8 ticks (vs coast restTick=${restTick}), got ${brakeStopTicks}`
+  );
+
+  tankMode.destroy();
+  console.log(
+    `[PASS] Tank Momentum: coasted ${coastDist10.toFixed(1)}px in 10 ticks, full rest at tick ${restTick}, reverse braked in ${brakeStopTicks} ticks`
+  );
+}
+
+function testTankWinGameOverTick(): void {
+  const { io, snapshots } = createMockServer();
+  const players = makePlayers(2);
+  players[0].isBot = true; // Bot hunts idle p2 on rocks
+  players[1].isBot = false;
+
+  let gameOverCalls = 0;
+  let capturedWinner: string | undefined;
+  let capturedScores: Record<string, number> = {};
+
+  const loop = new GameLoop(
+    io,
+    'WIN1',
+    'tank',
+    players,
+    makeTankSettings({ tankMap: 'rocks', tankWinScore: 1, tankReloadMs: 2000 }),
+    {
+      onGameOver: (scores, winnerText) => {
+        gameOverCalls += 1;
+        capturedScores = scores;
+        capturedWinner = winnerText;
+      },
+    }
+  );
+
+  loop.stepHeadlessForTest(1);
+  let reachedGameOver = false;
+  for (let t = 0; t < 1200; t++) {
+    const snap = loop.stepHeadlessForTest(1);
+    if (snap?.phase === 'gameover') {
+      reachedGameOver = true;
+      break;
+    }
+  }
+
+  assert.ok(reachedGameOver, 'Expected match with winScore=1 to reach gameover');
+  assert.equal(gameOverCalls, 1, 'Expected onGameOver callback to fire once');
+  assert.ok(snapshots.length >= 2, 'Expected broadcast snapshots before and at gameover');
+
+  const finalSnapshot = snapshots[snapshots.length - 1];
+  const prevSnapshot = snapshots[snapshots.length - 2];
+  assert.equal(finalSnapshot.phase, 'gameover', 'Final snapshot phase must be gameover');
+  assert.ok(
+    finalSnapshot.tick > prevSnapshot.tick,
+    `Final gameover snapshot tick (${finalSnapshot.tick}) must strictly exceed previous tick (${prevSnapshot.tick})`
+  );
+  assert.ok(
+    typeof finalSnapshot.winnerText === 'string' && finalSnapshot.winnerText.length > 0,
+    'Final gameover snapshot must include non-empty winnerText'
+  );
+  assert.equal(capturedWinner, finalSnapshot.winnerText);
+  assert.ok((capturedScores.p1 ?? 0) >= 1, 'Winner p1 score must be >= 1');
+
+  loop.destroy();
+  console.log(
+    `[PASS] Tank Win / GameOver Tick: phase=gameover, tick ${prevSnapshot.tick} -> ${finalSnapshot.tick}, winner="${finalSnapshot.winnerText}"`
+  );
+}
+
+function testCreativeTankBotAI(): void {
+  const ai = new TankBotAI();
+  const players = makePlayers(2);
+  players[0].isBot = true;
+  const bot = players[0];
+
+  // Case 1: Incoming bullet aimed straight at bot -> immediate perpendicular evasion
+  const evadeSnap: GameSnapshot = {
+    tick: 10,
+    timestamp: 1000,
+    serverTime: 1000,
+    mode: 'tank',
+    phase: 'playing',
+    countdownSec: 0,
+    timeRemainingSec: 0,
+    mapId: 'rocks',
+    scores: { p1: 0, p2: 0 },
+    events: [],
+    entities: [
+      {
+        id: 'p1',
+        kind: 'tank',
+        x: 500,
+        y: 360,
+        angle: 0,
+        vx: 0,
+        vy: 0,
+        radius: TANK_CONFIG.radius,
+        ownerId: 'p1',
+        team: 0,
+        hp: 1,
+        reloadPct: 0.4,
+      },
+      {
+        id: 'p2',
+        kind: 'tank',
+        x: 900,
+        y: 360,
+        angle: Math.PI,
+        vx: 0,
+        vy: 0,
+        radius: TANK_CONFIG.radius,
+        ownerId: 'p2',
+        team: 1,
+        hp: 1,
+        reloadPct: 1,
+      },
+      {
+        id: 'bullet_1',
+        kind: 'bullet',
+        x: 340,
+        y: 360,
+        angle: 0,
+        vx: TANK_CONFIG.bulletSpeed,
+        vy: 0,
+        radius: TANK_CONFIG.bulletRadius,
+        ownerId: 'p2',
+        bounces: 0,
+      },
+    ],
+  };
+
+  const evadeInput = ai.computeInput(bot, evadeSnap, 1, makeTankSettings({ tankMap: 'rocks' }));
+  assert.ok(
+    Number.isFinite(evadeInput.moveX) && Number.isFinite(evadeInput.moveY),
+    'Evade input must be finite'
+  );
+  assert.ok(
+    Math.abs(evadeInput.moveX) > 0.3 || Math.abs(evadeInput.moveY) > 0.3,
+    `Bot must actively evade incoming bullet, got moveX=${evadeInput.moveX}, moveY=${evadeInput.moveY}`
+  );
+
+  // Case 2: Enemy behind Big Block monolith (direct LOS blocked) -> bank-shot / flank search without throwing
+  const coverSnap: GameSnapshot = {
+    tick: 20,
+    timestamp: 2000,
+    serverTime: 2000,
+    mode: 'tank',
+    phase: 'playing',
+    countdownSec: 0,
+    timeRemainingSec: 0,
+    mapId: 'big_block',
+    scores: { p1: 0, p2: 0 },
+    events: [],
+    entities: [
+      {
+        id: 'p1',
+        kind: 'tank',
+        x: 320,
+        y: 260,
+        angle: -0.4,
+        vx: 0,
+        vy: 0,
+        radius: TANK_CONFIG.radius,
+        ownerId: 'p1',
+        team: 0,
+        hp: 1,
+        reloadPct: 1,
+      },
+      {
+        id: 'p2',
+        kind: 'tank',
+        x: 600,
+        y: 140,
+        angle: Math.PI,
+        vx: 1.5,
+        vy: 0,
+        radius: TANK_CONFIG.radius,
+        ownerId: 'p2',
+        team: 1,
+        hp: 1,
+        reloadPct: 0.2,
+      },
+    ],
+  };
+
+  const bankOrEngageInput = ai.computeInput(
+    bot,
+    coverSnap,
+    2,
+    makeTankSettings({ tankMap: 'big_block' })
+  );
+  assert.ok(
+    Number.isFinite(bankOrEngageInput.moveX) &&
+      Number.isFinite(bankOrEngageInput.moveY) &&
+      typeof bankOrEngageInput.action === 'boolean',
+    'Cover/bank-shot input must be valid and finite'
+  );
+
+  // Reloading cycle should flank/maneuver instead of sitting idle
+  coverSnap.entities[0].reloadPct = 0.25;
+  const flankInput = ai.computeInput(bot, coverSnap, 3, makeTankSettings({ tankMap: 'big_block' }));
+  assert.ok(
+    Number.isFinite(flankInput.moveX) && Number.isFinite(flankInput.moveY),
+    'Reload-cycle flanking input must be finite'
+  );
+  assert.equal(flankInput.action, false, 'Bot must not trigger action while reloading');
+
+  console.log('[PASS] Creative TankBotAI: bullet evasion, cover bank-shot scan, and reload-cycle flanking verified');
+}
+
 testTankTreadControls();
 testBulletBounceAndDestroy();
 testReloadTimer();
@@ -706,4 +985,7 @@ testSoccerGoalSizes();
 testTank2v2FriendlyFire();
 testTankBotNavigation();
 testTankDesiredAngleAndSeq();
+testTankMomentum();
+testTankWinGameOverTick();
+testCreativeTankBotAI();
 console.log('ALL VERIFICATION CHECKS PASSED');

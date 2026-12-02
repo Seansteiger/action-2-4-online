@@ -144,14 +144,14 @@ export class SocketClient {
     return this.connected;
   }
 
-  createRoom(name: string): void {
+  createRoom(name: string, color?: string): void {
     this.ensureConnected();
-    this.emitEvent(SOCKET_EVENTS.ROOM_CREATE, { name });
+    this.emitEvent(SOCKET_EVENTS.ROOM_CREATE, { name, ...(color ? { color } : {}) });
   }
 
-  joinRoom(code: string, name: string): void {
+  joinRoom(code: string, name: string, color?: string): void {
     this.ensureConnected();
-    this.emitEvent(SOCKET_EVENTS.ROOM_JOIN, { code, name });
+    this.emitEvent(SOCKET_EVENTS.ROOM_JOIN, { code, name, ...(color ? { color } : {}) });
   }
 
   leaveRoom(): void {
@@ -165,6 +165,10 @@ export class SocketClient {
 
   selectMode(mode: GameModeId): void {
     this.emitEvent(SOCKET_EVENTS.ROOM_SELECT_MODE, { mode });
+  }
+
+  selectColor(color: string): void {
+    this.emitEvent(SOCKET_EVENTS.ROOM_SELECT_COLOR, { color });
   }
 
   updateSettings(settings: Partial<RoomSettings>): void {
@@ -456,6 +460,9 @@ export class SocketClient {
     }
 
     const latest = this.snapshotBuffer[len - 1];
+    if (latest.phase === 'gameover') {
+      return latest;
+    }
     if (len === 1) {
       return latest;
     }

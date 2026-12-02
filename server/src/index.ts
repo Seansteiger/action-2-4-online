@@ -36,11 +36,11 @@ app.get('/health', (_req, res) => {
 
 io.on('connection', (socket) => {
   socket.on(SOCKET_EVENTS.ROOM_CREATE, (payload) => {
-    roomManager.createRoom(socket.id, payload?.name ?? '');
+    roomManager.createRoom(socket.id, payload?.name ?? '', payload?.color);
   });
 
   socket.on(SOCKET_EVENTS.ROOM_JOIN, (payload) => {
-    roomManager.joinRoom(socket.id, payload?.code ?? '', payload?.name ?? '');
+    roomManager.joinRoom(socket.id, payload?.code ?? '', payload?.name ?? '', payload?.color);
   });
 
   socket.on(SOCKET_EVENTS.ROOM_LEAVE, () => {
@@ -51,6 +51,10 @@ io.on('connection', (socket) => {
     if (payload?.mode) {
       roomManager.selectMode(socket.id, payload.mode);
     }
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_SELECT_COLOR, (payload) => {
+    roomManager.selectColor(socket.id, payload?.color ?? '');
   });
 
   socket.on(SOCKET_EVENTS.ROOM_UPDATE_SETTINGS, (payload) => {

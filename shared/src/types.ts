@@ -153,6 +153,7 @@ export const SOCKET_EVENTS = {
   ROOM_JOIN: 'room:join',
   ROOM_LEAVE: 'room:leave',
   ROOM_SELECT_MODE: 'room:selectMode',
+  ROOM_SELECT_COLOR: 'room:selectColor',
   ROOM_UPDATE_SETTINGS: 'room:updateSettings',
   ROOM_TOGGLE_READY: 'room:toggleReady',
   ROOM_ADD_BOT: 'room:addBot',
@@ -165,10 +166,11 @@ export const SOCKET_EVENTS = {
 } as const;
 
 export interface ClientToServerEvents {
-  'room:create': (payload: { name: string }) => void;
-  'room:join': (payload: { code: string; name: string }) => void;
+  [SOCKET_EVENTS.ROOM_CREATE]: (payload: { name: string; color?: string }) => void;
+  [SOCKET_EVENTS.ROOM_JOIN]: (payload: { code: string; name: string; color?: string }) => void;
   'room:leave': () => void;
   'room:selectMode': (payload: { mode: GameModeId }) => void;
+  [SOCKET_EVENTS.ROOM_SELECT_COLOR]: (payload: { color: string }) => void;
   'room:updateSettings': (payload: Partial<RoomSettings>) => void;
   'room:toggleReady': () => void;
   'room:addBot': () => void;

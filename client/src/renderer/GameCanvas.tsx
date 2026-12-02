@@ -4,7 +4,9 @@ import {
   ARENA_WIDTH,
   buildTaperedCapsuleVertices,
   lerpAngle,
+  PHYSICS_TICK_HZ,
   polygonCentroid,
+  stepTankDriveVelocity,
   TANK_CONFIG,
   TANK_MAPS,
   type GameModeId,
@@ -261,26 +263,8 @@ function stepPredictedTankMotion(
   dtSec: number,
   obstacles: ReadonlyArray<ClientTankObstacle>
 ): { x: number; y: number; vx: number; vy: number } {
-  let targetDriveVx = 0;
-  let targetDriveVy = 0;
-  if (moveY > TANK_CONFIG.inputDeadzone) {
-    const spd = moveY * TANK_CONFIG.forwardSpeed;
-    targetDriveVx = Math.cos(angle) * spd;
-    targetDriveVy = Math.sin(angle) * spd;
-  } else if (moveY < -TANK_CONFIG.inputDeadzone) {
-    const spd = moveY * TANK_CONFIG.reverseSpeed;
-    targetDriveVx = Math.cos(angle) * spd;
-    targetDriveVy = Math.sin(angle) * spd;
-  }
-
-  const frameSteps = dtSec * 60;
-  const stepBlend = 1 - Math.pow(1 - TANK_CONFIG.velocityBlend, frameSteps);
-  const airDamp = Math.pow(0.85, frameSteps);
-  const driveVx = (vx + (targetDriveVx - vx) * stepBlend) * airDamp;
-  const driveVy = (vy + (targetDriveVy - vy) * stepBlend) * airDamp;
-
-  const nextVx = Math.abs(driveVx) < 0.02 && targetDriveVx === 0 ? 0 : driveVx;
-  const nextVy = Math.abs(driveVy) < 0.02 && targetDriveVy === 0 ? 0 : driveVy;
+  const { vx: nextVx, vy: nextVy } = stepTankDriveVelocity(vx, vy, angle, moveY, dtSec);
+  const frameSteps = dtSec * PHYSICS_TICK_HZ;
   const nextX = x + nextVx * frameSteps;
   const nextY = y + nextVy * frameSteps;
 
@@ -436,14 +420,23 @@ export function GameCanvas({
             inputManager.setSoccerAim(undefined, 0);
           }
 
-          if (snapshot.tick !== lastEventTickRef.current) {
+          if (snapshot.tick !== lastEventTickRef.current || snapshot.phase !== lastPhaseRef.current) {
+            const isNewTick = snapshot.tick !== lastEventTickRef.current;
             const isTickReset = snapshot.tick <= 1 && lastEventTickRef.current > 1;
-            const hasRoundEnd = snapshot.events.some((ev) => ev.type === 'roundEnd');
+            const hasRoundEnd = isNewTick && snapshot.events.some((ev) => ev.type === 'roundEnd');
             const bannerCleared = hadRoundBannerRef.current && !snapshot.roundBanner;
 
             if (isTickReset || hasRoundEnd || bannerCleared) {
               particlesRef.current.clear();
               skidMarksRef.current.clear();
+            }
+
+            if (
+              isTickReset ||
+              hasRoundEnd ||
+              bannerCleared ||
+              snapshot.phase === 'gameover'
+            ) {
               predictedTankRef.current = null;
               pendingTankInputsRef.current = [];
               lastAckedSeqRef.current = 0;
@@ -466,7 +459,7 @@ export function GameCanvas({
             lastPhaseRef.current = snapshot.phase;
             hadRoundBannerRef.current = Boolean(snapshot.roundBanner);
 
-            if (snapshot.events.length > 0) {
+            if (isNewTick && snapshot.events.length > 0) {
               soundEngine.playEvents(snapshot.events, localPlayerIdRef.current);
               particlesRef.current.spawnFromEvents(snapshot.events, snapshot.mode);
               skidMarksRef.current.spawnFromEvents(snapshot.events);

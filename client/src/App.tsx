@@ -164,6 +164,15 @@ export default function App() {
     socketClient.rematch();
   }, []);
 
+  const handleCanvasSnapshotUpdate = useCallback((nextSnapshot: GameSnapshot) => {
+    setSnapshot((prev) => {
+      if (prev?.phase === 'gameover' && nextSnapshot.phase !== 'gameover') {
+        return prev;
+      }
+      return nextSnapshot;
+    });
+  }, []);
+
   if (!room || room.phase === 'lobby') {
     const previewControlMode = room?.mode === 'race' ? 'race' : 'tank';
     return (
@@ -201,7 +210,10 @@ export default function App() {
     );
   }
 
-  const activePhase = snapshot?.phase ?? room.phase;
+  const activePhase: RoomPhase =
+    room.phase === 'gameover' || snapshot?.phase === 'gameover'
+      ? 'gameover'
+      : (snapshot?.phase ?? room.phase);
   const localPlayer = room.players.find((p) => p.id === localPlayerId) ?? null;
   const isTeamColor =
     activeMode === 'soccer' || (activeMode === 'tank' && room.settings.tankTeamMode);
@@ -225,7 +237,7 @@ export default function App() {
       <GameCanvas
         players={room.players}
         localPlayerId={localPlayerId}
-        onSnapshotUpdate={setSnapshot}
+        onSnapshotUpdate={handleCanvasSnapshotUpdate}
       />
 
       <HudOverlay
@@ -258,7 +270,7 @@ export default function App() {
         showControlsOption={activeMode !== 'soccer'}
       />
 
-      {activePhase === 'gameover' && snapshot && (
+      {activePhase === 'gameover' && (
         <VictoryModal
           room={room}
           snapshot={snapshot}

@@ -10,7 +10,7 @@ import { socketClient } from '../network/SocketClient';
 
 export interface VictoryModalProps {
   room: RoomState;
-  snapshot: GameSnapshot;
+  snapshot: GameSnapshot | null;
   localPlayerId: string | null;
   onRematch?: () => void;
   onLeaveRoom?: () => void;
@@ -24,20 +24,21 @@ export function VictoryModal({
   onLeaveRoom,
 }: VictoryModalProps): JSX.Element {
   const settings = room.settings ?? DEFAULT_ROOM_SETTINGS;
+  const mode = snapshot?.mode ?? room.mode;
   const isHost = localPlayerId !== null && room.hostId === localPlayerId;
   const tankWinScore =
-    snapshot.winScore ?? settings.tankWinScore ?? TANK_CONFIG.defaultWinScore;
+    snapshot?.winScore ?? settings.tankWinScore ?? TANK_CONFIG.defaultWinScore;
   const raceTotalLaps =
-    snapshot.totalLaps ?? settings.raceTotalLaps ?? RACE_CONFIG.totalLaps;
+    snapshot?.totalLaps ?? settings.raceTotalLaps ?? RACE_CONFIG.totalLaps;
   const showTeamScores =
-    snapshot.mode === 'soccer' || Boolean(snapshot.teamMode ?? settings.tankTeamMode);
+    mode === 'soccer' || (mode === 'tank' && Boolean(snapshot?.teamMode ?? settings.tankTeamMode));
 
   const entries = room.players
     .map((player) => {
-      const score = snapshot.scores[player.id] ?? player.score ?? 0;
+      const score = snapshot?.scores[player.id] ?? player.score ?? 0;
       const car =
-        snapshot.mode === 'race'
-          ? snapshot.entities.find(
+        mode === 'race'
+          ? snapshot?.entities.find(
               (e) =>
                 e.kind === 'car' && (e.ownerId === player.id || e.id === player.id)
             )
@@ -50,11 +51,26 @@ export function VictoryModal({
     })
     .sort((a, b) => b.score - a.score || a.player.slot - b.player.slot);
 
+  const teamScores = showTeamScores
+    ? snapshot?.teamScores
+    : undefined;
+
+  const fallbackWinnerText = (() => {
+    if (showTeamScores && teamScores) {
+      if (teamScores[0] > teamScores[1]) return 'Red Team Wins!';
+      if (teamScores[1] > teamScores[0]) return 'Blue Team Wins!';
+      return 'Match Over';
+    }
+    const topEntry = entries[0];
+    return topEntry ? `${topEntry.player.name} Wins!` : 'Match Over';
+  })();
+  const winnerText = snapshot?.winnerText || fallbackWinnerText;
+
   const formatScoreLabel = (score: number, lap?: number): string => {
-    if (snapshot.mode === 'tank') {
+    if (mode === 'tank') {
       return `${score} / ${tankWinScore}`;
     }
-    if (snapshot.mode === 'race') {
+    if (mode === 'race') {
       if (score >= raceTotalLaps) {
         return `${raceTotalLaps}/${raceTotalLaps} Laps`;
       }
@@ -75,20 +91,20 @@ export function VictoryModal({
         className="animate-modal-enter max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] sm:p-5"
       >
         <div className="pb-3.5 text-center">
-          {snapshot.winnerText && (
+          {winnerText !== 'Match Over' && (
             <span className="text-xs font-bold tracking-wider text-[#D97706] uppercase">
               Match Over
             </span>
           )}
           <h2
             id="victory-modal-title"
-            className="mt-1 text-2xl font-black tracking-tight text-[#F5F5F4] sm:text-3xl"
+            className="mt-1 text-2xl font-black tracking-tight text-[#F5F5F4] sm:text-3xl text-balance"
           >
-            {snapshot.winnerText || 'Match Over'}
+            {winnerText}
           </h2>
         </div>
 
-        {showTeamScores && snapshot.teamScores && (
+        {showTeamScores && teamScores && (
           <div className="flex items-center justify-center gap-5 border-t border-[#3A3631] py-3">
             <div className="flex items-center gap-2">
               <span
@@ -97,13 +113,13 @@ export function VictoryModal({
               />
               <span className="text-xs font-bold text-[#A8A29E]">Red</span>
               <span className="font-mono text-xl font-bold text-[#F5F5F4] tabular-nums">
-                {snapshot.teamScores[0]}
+                {teamScores[0]}
               </span>
             </div>
             <span className="text-xs font-semibold text-[#A8A29E]">–</span>
             <div className="flex items-center gap-2">
               <span className="font-mono text-xl font-bold text-[#F5F5F4] tabular-nums">
-                {snapshot.teamScores[1]}
+                {teamScores[1]}
               </span>
               <span className="text-xs font-bold text-[#A8A29E]">Blue</span>
               <span

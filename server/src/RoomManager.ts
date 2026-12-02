@@ -45,6 +45,20 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
   return Math.max(min, Math.min(max, Math.round(value)));
 }
 
+function isValidPlayerColor(color: unknown): color is string {
+  return typeof color === 'string' && (PLAYER_COLORS as readonly string[]).includes(color);
+}
+
+function findFirstFreeColor(room: RoomRecord, excludePlayerId?: string): string {
+  const used = new Set(
+    room.players.filter((p) => p.id !== excludePlayerId).map((p) => p.color)
+  );
+  for (const color of PLAYER_COLORS) {
+    if (!used.has(color)) return color;
+  }
+  return PLAYER_COLORS[0];
+}
+
 export class RoomManager {
   private readonly io: TypedServer;
   private readonly rooms = new Map<string, RoomRecord>();
@@ -59,17 +73,18 @@ export class RoomManager {
     return this.rooms.size;
   }
 
-  createRoom(socketId: string, name: string): void {
+  createRoom(socketId: string, name: string, preferredColor?: string): void {
     if (this.socketToRoom.has(socketId)) {
       this.handleDisconnect(socketId);
     }
 
     const code = this.generateUniqueCode();
+    const color = isValidPlayerColor(preferredColor) ? preferredColor : PLAYER_COLORS[0];
     const hostPlayer: PlayerInfo = {
       id: socketId,
       name: sanitizeName(name, 'Player 1'),
       slot: 0,
-      color: PLAYER_COLORS[0],
+      color,
       team: 0,
       ready: true,
       score: 0,
@@ -92,7 +107,7 @@ export class RoomManager {
     this.emitRoomState(room);
   }
 
-  joinRoom(socketId: string, code: string, name: string): void {
+  joinRoom(socketId: string, code: string, name: string, preferredColor?: string): void {
     const normalizedCode = (code ?? '').trim().toUpperCase();
     const room = this.rooms.get(normalizedCode);
 
@@ -126,11 +141,31 @@ export class RoomManager {
       return;
     }
 
+    let color: string;
+    if (isValidPlayerColor(preferredColor)) {
+      const takenByHuman = room.players.some((p) => !p.isBot && p.color === preferredColor);
+      if (!takenByHuman) {
+        for (const p of room.players) {
+          if (p.isBot && p.color === preferredColor) {
+            p.color = findFirstFreeColor(room);
+          }
+        }
+        color = preferredColor;
+      } else {
+        color = findFirstFreeColor(room);
+      }
+    } else {
+      const usedColors = new Set(room.players.map((p) => p.color));
+      color = usedColors.has(PLAYER_COLORS[slot])
+        ? findFirstFreeColor(room)
+        : PLAYER_COLORS[slot];
+    }
+
     const player: PlayerInfo = {
       id: socketId,
       name: sanitizeName(name, `Player ${slot + 1}`),
       slot,
-      color: PLAYER_COLORS[slot],
+      color,
       team: (slot % 2) as 0 | 1,
       ready: false,
       score: 0,
@@ -168,6 +203,43 @@ export class RoomManager {
     }
 
     room.mode = mode;
+    this.emitRoomState(room);
+  }
+
+  selectColor(socketId: string, color: string): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return;
+
+    if (room.phase !== 'lobby') {
+      this.emitError(socketId, 'Cannot change color while a match is running.');
+      return;
+    }
+
+    if (!isValidPlayerColor(color)) {
+      this.emitError(socketId, 'Invalid player color.');
+      return;
+    }
+
+    const player = room.players.find((p) => p.id === socketId);
+    if (!player) return;
+
+    if (player.color === color) return;
+
+    const takenByHuman = room.players.some(
+      (p) => !p.isBot && p.id !== socketId && p.color === color
+    );
+    if (takenByHuman) {
+      this.emitError(socketId, 'That color is already taken by another player.');
+      return;
+    }
+
+    for (const p of room.players) {
+      if (p.isBot && p.color === color) {
+        p.color = findFirstFreeColor(room, player.id);
+      }
+    }
+
+    player.color = color;
     this.emitRoomState(room);
   }
 
@@ -275,12 +347,17 @@ export class RoomManager {
       return;
     }
 
+    const usedColors = new Set(room.players.map((p) => p.color));
+    const botColor = usedColors.has(PLAYER_COLORS[slot])
+      ? findFirstFreeColor(room)
+      : PLAYER_COLORS[slot];
+
     this.botSeq += 1;
     const bot: PlayerInfo = {
       id: `bot-${slot}-${this.botSeq}-${Date.now()}`,
       name: `Bot ${slot + 1}`,
       slot,
-      color: PLAYER_COLORS[slot],
+      color: botColor,
       team: (slot % 2) as 0 | 1,
       ready: true,
       score: 0,

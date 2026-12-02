@@ -9,8 +9,6 @@ import {
   SOCCER_CONFIG,
   SOCCER_GOAL_HEIGHTS,
   SOCKET_EVENTS,
-  TANK_CONFIG,
-  TANK_MAPS,
   type ClientToServerEvents,
   type GameEvent,
   type GameModeId,
@@ -20,9 +18,8 @@ import {
   type RoomPhase,
   type RoomSettings,
   type ServerToClientEvents,
-  type TankObstacleDef,
-  type Vec2,
 } from '@action24/shared';
+import { TankBotAI } from './TankBotAI.js';
 import type { IGameMode } from './modes/IGameMode.js';
 import { RaceMode } from './modes/RaceMode.js';
 import { SoccerMode } from './modes/SoccerMode.js';
@@ -38,103 +35,6 @@ export interface GameLoopCallbacks {
 const COUNTDOWN_SECONDS = 3;
 const MAX_FRAME_DELTA_MS = 100;
 const BROADCAST_EVERY_N_TICKS = 2; // 60 Hz physics -> 30 Hz snapshots
-const TANK_FEELER_ANGLE_RAD = (35 * Math.PI) / 180;
-const TANK_ARENA_MARGIN = 24;
-
-function distToSegmentSq(
-  px: number,
-  py: number,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number
-): number {
-  const vx = bx - ax;
-  const vy = by - ay;
-  const lenSq = vx * vx + vy * vy || 1;
-  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq));
-  const cx = ax + vx * t;
-  const cy = ay + vy * t;
-  const dx = px - cx;
-  const dy = py - cy;
-  return dx * dx + dy * dy;
-}
-
-function isPointInPolygon(px: number, py: number, pts: ReadonlyArray<Vec2>): boolean {
-  let inside = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    const xi = pts[i].x;
-    const yi = pts[i].y;
-    const xj = pts[j].x;
-    const yj = pts[j].y;
-    const intersect =
-      yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi || 1e-9) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
-function isPointBlockedByObstacle(
-  px: number,
-  py: number,
-  padding: number,
-  obs: TankObstacleDef
-): boolean {
-  if (obs.kind === 'circle') {
-    const dx = px - obs.x;
-    const dy = py - obs.y;
-    const r = obs.radius + padding;
-    return dx * dx + dy * dy <= r * r;
-  }
-  if (obs.kind === 'capsule') {
-    const vx = obs.bx - obs.ax;
-    const vy = obs.by - obs.ay;
-    const lenSq = vx * vx + vy * vy || 1;
-    const t = Math.max(0, Math.min(1, ((px - obs.ax) * vx + (py - obs.ay) * vy) / lenSq));
-    const cx = obs.ax + vx * t;
-    const cy = obs.ay + vy * t;
-    const r = obs.rA + (obs.rB - obs.rA) * t + padding;
-    const dx = px - cx;
-    const dy = py - cy;
-    return dx * dx + dy * dy <= r * r;
-  }
-  if (isPointInPolygon(px, py, obs.points)) {
-    return true;
-  }
-  const padSq = padding * padding;
-  const pts = obs.points;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % pts.length];
-    if (distToSegmentSq(px, py, a.x, a.y, b.x, b.y) <= padSq) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isTankPointBlocked(
-  px: number,
-  py: number,
-  padding: number,
-  obstacles: ReadonlyArray<TankObstacleDef>
-): boolean {
-  const minBound = TANK_ARENA_MARGIN + padding;
-  if (
-    px <= minBound ||
-    px >= ARENA_WIDTH - minBound ||
-    py <= minBound ||
-    py >= ARENA_HEIGHT - minBound
-  ) {
-    return true;
-  }
-  for (const obs of obstacles) {
-    if (isPointBlockedByObstacle(px, py, padding, obs)) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function normalizeAngle(angle: number): number {
   let a = angle;
@@ -187,10 +87,9 @@ export class GameLoop {
 
   private lastSnapshot: GameSnapshot | null = null;
   private botSeq = 0;
+  private readonly tankBotAI = new TankBotAI();
   private readonly botFlickSeq = new Map<string, number>();
   private readonly botFlickTimer = new Map<string, number>();
-  private readonly botAvoidSide = new Map<string, -1 | 1>();
-  private readonly botLastPos = new Map<string, { x: number; y: number; stuckTicks: number }>();
 
   constructor(
     io: TypedServer,
@@ -342,7 +241,12 @@ export class GameLoop {
     const overResult = this.mode.isGameOver();
     if (overResult.over) {
       this.phase = 'gameover';
+      if (this.timer !== null) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
       this.pendingEvents.push({ type: 'win' });
+      this.broadcastTick += 1;
       const finalSnapshot = this.buildSnapshot(this.pendingEvents, overResult.winnerText);
       this.pendingEvents = [];
       this.lastSnapshot = finalSnapshot;
@@ -416,181 +320,12 @@ export class GameLoop {
   private computeBotInput(bot: PlayerInfo, snapshot: GameSnapshot): PlayerInput {
     switch (this.modeId) {
       case 'tank':
-        return this.computeTankBotInput(bot, snapshot);
+        return this.tankBotAI.computeInput(bot, snapshot, this.botSeq, this.settings);
       case 'soccer':
         return this.computeSoccerBotInput(bot, snapshot);
       case 'race':
         return this.computeRaceBotInput(bot, snapshot);
     }
-  }
-
-  private computeTankBotInput(bot: PlayerInfo, snapshot: GameSnapshot): PlayerInput {
-    const self = snapshot.entities.find(
-      (e) => e.kind === 'tank' && e.ownerId === bot.id && (e.hp === undefined || e.hp > 0)
-    );
-    if (!self) {
-      return { seq: this.botSeq, moveX: 0, moveY: 0, action: false };
-    }
-
-    let nearest = null as (typeof snapshot.entities)[number] | null;
-    let nearestDist = Infinity;
-
-    for (const ent of snapshot.entities) {
-      if (ent.kind !== 'tank' || ent.ownerId === bot.id) continue;
-      if (ent.hp !== undefined && ent.hp <= 0) continue;
-      if (this.settings.tankTeamMode && ent.team === bot.team) continue;
-
-      const d = Math.hypot(ent.x - self.x, ent.y - self.y);
-      if (d < nearestDist) {
-        nearestDist = d;
-        nearest = ent;
-      }
-    }
-
-    if (!nearest || nearestDist < 1) {
-      return { seq: this.botSeq, moveX: 0, moveY: 0, action: false };
-    }
-
-    const mapDef = TANK_MAPS[this.settings.tankMap] ?? TANK_MAPS.rocks;
-    const obstacles = mapDef.obstacles;
-    const feelerPadding = TANK_CONFIG.radius - 1;
-
-    const scoreRay = (angle: number): number => {
-      const cosA = Math.cos(angle);
-      const sinA = Math.sin(angle);
-      if (isTankPointBlocked(self.x + cosA * 45, self.y + sinA * 45, feelerPadding, obstacles)) {
-        return 0;
-      }
-      if (isTankPointBlocked(self.x + cosA * 80, self.y + sinA * 80, feelerPadding, obstacles)) {
-        return 1;
-      }
-      return 2;
-    };
-
-    const centerScore = scoreRay(self.angle);
-    const leftScore = scoreRay(self.angle - TANK_FEELER_ANGLE_RAD);
-    const rightScore = scoreRay(self.angle + TANK_FEELER_ANGLE_RAD);
-
-    // Track stall/pinning to break deadlocks cleanly
-    const prevPos = this.botLastPos.get(bot.id);
-    let stuckTicks = prevPos?.stuckTicks ?? 0;
-    if (prevPos) {
-      const moved = Math.hypot(self.x - prevPos.x, self.y - prevPos.y);
-      stuckTicks = moved < 0.7 ? stuckTicks + 1 : 0;
-      if (stuckTicks > 34) {
-        stuckTicks = 0;
-        const curSide = this.botAvoidSide.get(bot.id) ?? (bot.slot % 2 === 0 ? 1 : -1);
-        this.botAvoidSide.set(bot.id, (curSide === 1 ? -1 : 1));
-      }
-    }
-    this.botLastPos.set(bot.id, { x: self.x, y: self.y, stuckTicks });
-
-    const dx = nearest.x - self.x;
-    const dy = nearest.y - self.y;
-    const targetAngle = Math.atan2(dy, dx);
-    const angleDiff = normalizeAngle(targetAngle - self.angle);
-    const absAngle = Math.abs(angleDiff);
-
-    let moveX = 0;
-    let moveY = 0.35;
-
-    if (stuckTicks >= 18) {
-      // Back out and pivot when wedged against geometry
-      const side = this.botAvoidSide.get(bot.id) ?? (bot.slot % 2 === 0 ? 1 : -1);
-      this.botAvoidSide.set(bot.id, side);
-      moveX = side;
-      moveY = -0.8;
-    } else if (centerScore < 2) {
-      // Obstacle ahead on center ray: pick the clearer side feeler (-35 deg vs +35 deg)
-      let side = this.botAvoidSide.get(bot.id);
-      if (leftScore > rightScore) {
-        side = -1;
-      } else if (rightScore > leftScore) {
-        side = 1;
-      } else if (!side) {
-        side = angleDiff >= 0 ? 1 : -1;
-      }
-      this.botAvoidSide.set(bot.id, side);
-
-      if (leftScore === 0 && rightScore === 0 && centerScore === 0) {
-        // Boxed in close: reverse while turning toward chosen side
-        moveX = side;
-        moveY = -0.75;
-      } else {
-        const steerBoost = centerScore === 0 ? 1.0 : 0.72;
-        moveX = clampAxis(side * steerBoost);
-        moveY = centerScore === 0 ? 0.55 : 0.88;
-      }
-    } else {
-      // Center ray clear at 45px & 80px: track enemy while nudging away from side walls
-      let feelerBias = 0;
-      if (leftScore === 0 && rightScore > 0) feelerBias = 0.42;
-      else if (rightScore === 0 && leftScore > 0) feelerBias = -0.42;
-
-      // Avoid snapping straight back into a wall we are still rounding
-      if (feelerBias === 0) {
-        this.botAvoidSide.delete(bot.id);
-      }
-
-      moveX = clampAxis(angleDiff * 2.2 + feelerBias);
-      if (nearestDist < 95) {
-        moveY = -0.7;
-      } else if (absAngle < 1.15) {
-        moveY = 0.95;
-      } else {
-        moveY = 0.35;
-      }
-    }
-
-    // Line-of-sight check before shooting: never blast immediate cover < 110px ahead or a teammate
-    const cosF = Math.cos(self.angle);
-    const sinF = Math.sin(self.angle);
-    const checkMaxDist = Math.min(110, Math.max(28, nearestDist - TANK_CONFIG.radius));
-    let immediateCoverBlocked = false;
-    for (let dist = 26; dist <= checkMaxDist; dist += 14) {
-      if (
-        isTankPointBlocked(
-          self.x + cosF * dist,
-          self.y + sinF * dist,
-          TANK_CONFIG.bulletRadius + 1,
-          obstacles
-        )
-      ) {
-        immediateCoverBlocked = true;
-        break;
-      }
-    }
-
-    let teammateInLine = false;
-    if (this.settings.tankTeamMode) {
-      const mateClearance = TANK_CONFIG.radius + TANK_CONFIG.bulletRadius + 10;
-      for (const ent of snapshot.entities) {
-        if (ent.kind !== 'tank' || ent.ownerId === bot.id) continue;
-        if (ent.team !== bot.team) continue;
-        if (ent.hp !== undefined && ent.hp <= 0) continue;
-
-        const rx = ent.x - self.x;
-        const ry = ent.y - self.y;
-        const proj = rx * cosF + ry * sinF;
-        if (proj > 0 && proj < nearestDist + 30) {
-          const perp = Math.abs(rx * -sinF + ry * cosF);
-          if (perp < mateClearance) {
-            teammateInLine = true;
-            break;
-          }
-        }
-      }
-    }
-
-    const reloadReady = (self.reloadPct ?? 1) >= 1;
-    const action = reloadReady && absAngle < 0.28 && !immediateCoverBlocked && !teammateInLine;
-
-    return {
-      seq: this.botSeq,
-      moveX,
-      moveY,
-      action,
-    };
   }
 
   private computeSoccerBotInput(bot: PlayerInfo, snapshot: GameSnapshot): PlayerInput {
