@@ -1,6 +1,7 @@
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
+  getTankBulletSpeed,
   polygonCentroid,
   TANK_CONFIG,
   TANK_MAPS,
@@ -451,12 +452,14 @@ export class TankBotAI {
     }
 
     const feelerPadding = TANK_CONFIG.radius - 1;
+    const bulletSpeed = getTankBulletSpeed(snapshot.tankSpeed);
     const evadeMove = this.computeBulletEvasion(
       bot.id,
       self,
       snapshot.entities,
       obstacles,
-      feelerPadding
+      feelerPadding,
+      bulletSpeed
     );
 
     if (!nearestEnemy || nearestDist < 1) {
@@ -469,7 +472,7 @@ export class TankBotAI {
     }
 
     // 1. Target leading with slight organic wobble
-    const leadT = Math.min(0.65, nearestDist / TANK_CONFIG.bulletSpeed) * 0.65;
+    const leadT = Math.min(0.65, nearestDist / bulletSpeed) * 0.65;
     const leadX = Math.max(
       TANK_ARENA_MARGIN + 8,
       Math.min(ARENA_WIDTH - TANK_ARENA_MARGIN - 8, nearestEnemy.x + nearestEnemy.vx * 60 * leadT)
@@ -652,11 +655,12 @@ export class TankBotAI {
     self: EntityState,
     entities: ReadonlyArray<EntityState>,
     obstacles: ReadonlyArray<TankObstacleDef>,
-    feelerPadding: number
+    feelerPadding: number,
+    bulletSpeed: number
   ): { moveX: number; moveY: number } | null {
     const evadeRadius = TANK_CONFIG.radius + 26;
     const evadeRadiusSq = evadeRadius * evadeRadius;
-    const lookaheadDist = TANK_CONFIG.bulletSpeed * 0.65;
+    const lookaheadDist = bulletSpeed * 0.65;
 
     let bestThreatDistSq = Infinity;
     let threatVx = 0;

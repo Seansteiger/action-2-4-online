@@ -6,9 +6,11 @@ import { socketClient } from './network/SocketClient';
 import { GameCanvas } from './renderer/GameCanvas';
 import { soundEngine } from './renderer/SoundEngine';
 import { HudOverlay } from './ui/HudOverlay';
+import { LandscapeGate } from './ui/LandscapeGate';
 import { LobbyScreen } from './ui/LobbyScreen';
 import { SettingsModal } from './ui/SettingsModal';
 import { VictoryModal } from './ui/VictoryModal';
+import { useIsPortraitMobile } from './utils/displayMode';
 
 export default function App() {
   const [room, setRoom] = useState<RoomState | null>(null);
@@ -22,7 +24,10 @@ export default function App() {
   const [showTouchControls, setShowTouchControls] = useState<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isCustomizingControls, setIsCustomizingControls] = useState<boolean>(false);
+  const [showVictoryModal, setShowVictoryModal] = useState<boolean>(false);
+  const [canSkipVictory, setCanSkipVictory] = useState<boolean>(false);
   const prevPhaseRef = useRef<RoomPhase | undefined>(undefined);
+  const isPortraitMobile = useIsPortraitMobile();
 
   useEffect(() => {
     socketClient.connect();
@@ -49,6 +54,8 @@ export default function App() {
       setError(null);
       setIsSettingsOpen(false);
       setIsCustomizingControls(false);
+      setShowVictoryModal(false);
+      setCanSkipVictory(false);
     });
 
     const unsubSnap = socketClient.onSnapshot((nextSnapshot) => {
@@ -83,6 +90,47 @@ export default function App() {
   }, []);
 
   const activeMode = snapshot?.mode ?? room?.mode ?? 'tank';
+  const activePhase: RoomPhase =
+    !room || room.phase === 'lobby'
+      ? (room?.phase ?? 'lobby')
+      : room.phase === 'gameover' || snapshot?.phase === 'gameover'
+        ? 'gameover'
+        : (snapshot?.phase ?? room.phase);
+  const isInActiveMatch = Boolean(room && room.phase !== 'lobby');
+  const showLandscapeGate = isPortraitMobile && (isInActiveMatch || isCustomizingControls);
+
+  useEffect(() => {
+    if (showLandscapeGate) {
+      inputManager.clearActiveInputs();
+    }
+  }, [showLandscapeGate]);
+
+  useEffect(() => {
+    if (activePhase !== 'gameover') {
+      setShowVictoryModal(false);
+      setCanSkipVictory(false);
+      return;
+    }
+
+    setShowVictoryModal(false);
+    setCanSkipVictory(false);
+
+    const skipTimer = window.setTimeout(() => {
+      setCanSkipVictory(true);
+    }, 750);
+
+    const revealTimer = window.setTimeout(
+      () => {
+        setShowVictoryModal(true);
+      },
+      activeMode === 'tank' ? 2700 : 950
+    );
+
+    return () => {
+      window.clearTimeout(skipTimer);
+      window.clearTimeout(revealTimer);
+    };
+  }, [activePhase, activeMode]);
 
   useEffect(() => {
     inputManager.setMode(activeMode);
@@ -158,9 +206,13 @@ export default function App() {
     setError(null);
     setIsSettingsOpen(false);
     setIsCustomizingControls(false);
+    setShowVictoryModal(false);
+    setCanSkipVictory(false);
   }, []);
 
   const handleRematch = useCallback(() => {
+    setShowVictoryModal(false);
+    setCanSkipVictory(false);
     socketClient.rematch();
   }, []);
 
@@ -203,17 +255,21 @@ export default function App() {
             mode={previewControlMode}
             previewMode={true}
             isCustomizing={true}
+            paused={showLandscapeGate}
             onCloseCustomize={handleCloseCustomizeControls}
+          />
+        )}
+
+        {showLandscapeGate && (
+          <LandscapeGate
+            actionLabel="Close"
+            onSecondaryAction={handleCloseCustomizeControls}
           />
         )}
       </div>
     );
   }
 
-  const activePhase: RoomPhase =
-    room.phase === 'gameover' || snapshot?.phase === 'gameover'
-      ? 'gameover'
-      : (snapshot?.phase ?? room.phase);
   const localPlayer = room.players.find((p) => p.id === localPlayerId) ?? null;
   const isTeamColor =
     activeMode === 'soccer' || (activeMode === 'tank' && room.settings.tankTeamMode);
@@ -233,7 +289,7 @@ export default function App() {
   const localReloadPct = localTankEntity?.reloadPct ?? 1;
 
   return (
-    <main className="game-viewport relative w-screen h-[100dvh] bg-[#181715] overflow-hidden select-none">
+    <main className="game-viewport relative w-full h-[100dvh] bg-[#181715] overflow-hidden select-none">
       <GameCanvas
         players={room.players}
         localPlayerId={localPlayerId}
@@ -255,6 +311,7 @@ export default function App() {
           reloadPct={localReloadPct}
           forceShow={showTouchControls}
           isCustomizing={isCustomizingControls}
+          paused={showLandscapeGate}
           onCloseCustomize={handleCloseCustomizeControls}
         />
       )}
@@ -270,13 +327,42 @@ export default function App() {
         showControlsOption={activeMode !== 'soccer'}
       />
 
-      {activePhase === 'gameover' && (
+      {activePhase === 'gameover' && !showVictoryModal && (
+        <div
+          onClick={() => {
+            if (canSkipVictory) setShowVictoryModal(true);
+          }}
+          className={`fixed inset-0 z-40 flex flex-col items-center justify-end px-4 pb-7 sm:pb-10 ${
+            canSkipVictory ? 'cursor-pointer' : ''
+          }`}
+        >
+          <div className="animate-victory-caption rounded-[14px] border border-[#3A3631] bg-[#181715]/82 px-5 py-2.5 text-center backdrop-blur-[2px]">
+            <div className="text-base font-extrabold tracking-tight text-[#F5F5F4] sm:text-lg">
+              {snapshot?.winnerText || 'Match Over'}
+            </div>
+            {canSkipVictory && (
+              <div className="mt-0.5 text-[11px] font-medium text-[#A8A29E]">
+                Tap for stats
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activePhase === 'gameover' && showVictoryModal && (
         <VictoryModal
           room={room}
           snapshot={snapshot}
           localPlayerId={localPlayerId}
           onRematch={handleRematch}
           onLeaveRoom={handleLeaveRoom}
+        />
+      )}
+
+      {showLandscapeGate && (
+        <LandscapeGate
+          actionLabel="Leave Match"
+          onSecondaryAction={handleLeaveRoom}
         />
       )}
     </main>

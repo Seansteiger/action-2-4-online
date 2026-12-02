@@ -143,6 +143,24 @@ export class InputManager {
     this.resetTransientInputs();
   }
 
+  /** Clears any held keyboard or virtual touch inputs without stopping the tick emitter. */
+  clearActiveInputs(): void {
+    this.pressedKeys.clear();
+    this.virtualStickX = 0;
+    this.virtualStickY = 0;
+    this.virtualTankTurn = 0;
+    this.virtualTankThrottle = 0;
+    this.virtualRaceSteer = 0;
+    this.virtualAction = false;
+    this.soccerAimAngle = undefined;
+    this.soccerAimPower = 0;
+    this.pendingFlick = null;
+    this.kbChargeActive = false;
+    this.kbChargePower = 0;
+    this.kbChargeStartedAt = 0;
+    this.flushIfInputChanged();
+  }
+
   /** Switches the active game mode and clears transient virtual/aim state when it changes. */
   setMode(mode: GameModeId): void {
     if (this.mode === mode) {

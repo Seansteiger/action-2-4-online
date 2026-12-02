@@ -109,12 +109,63 @@
   animation: modal-enter 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-.portrait-narrow-only {
-  display: none;
+@keyframes victory-backdrop {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
 }
 
-@media (max-width: 640px) and (orientation: portrait) {
-  .portrait-narrow-only {
-    display: flex;
+.animate-victory-backdrop {
+  animation: victory-backdrop 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes victory-enter {
+  0% {
+    opacity: 0;
+    transform: scale(0.97) translateY(10px);
   }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-victory-enter {
+  animation: victory-enter 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes victory-caption {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-victory-caption {
+  animation: victory-caption 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes rotate-to-landscape {
+  0%,
+  18% {
+    transform: rotate(0deg);
+  }
+  52%,
+  78% {
+    transform: rotate(-90deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+.animate-rotate-landscape {
+  animation: rotate-to-landscape 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }

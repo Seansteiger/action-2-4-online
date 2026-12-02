@@ -5,12 +5,15 @@ import {
   ARENA_WIDTH,
   DEFAULT_ROOM_SETTINGS,
   distanceToTrackCenterline,
+  getTankBulletSpeed,
+  getTankTurnRate,
   lerpAngle,
   PHYSICS_TICK_MS,
   RACE_TRACKS,
   SOCCER_GOAL_HEIGHTS,
   SOCKET_EVENTS,
   TANK_CONFIG,
+  TANK_DEFAULT_SPEED,
   TANK_MAPS,
   type EntityState,
   type GameSnapshot,
@@ -825,6 +828,14 @@ function testTankWinGameOverTick(): void {
   );
   assert.equal(capturedWinner, finalSnapshot.winnerText);
   assert.ok((capturedScores.p1 ?? 0) >= 1, 'Winner p1 score must be >= 1');
+  const p1Stats = finalSnapshot.matchStats?.p1;
+  assert.ok(p1Stats, 'Final gameover snapshot must include matchStats for p1');
+  assert.ok(p1Stats.shotsFired >= 1, `Expected p1 shotsFired >= 1, got ${p1Stats.shotsFired}`);
+  assert.ok(p1Stats.hits >= 1, `Expected p1 hits >= 1, got ${p1Stats.hits}`);
+  assert.ok(p1Stats.kills >= 1, `Expected p1 kills >= 1, got ${p1Stats.kills}`);
+  assert.ok(p1Stats.bankKills >= 0, `Expected p1 bankKills >= 0, got ${p1Stats.bankKills}`);
+  const p2Stats = finalSnapshot.matchStats?.p2;
+  assert.ok(p2Stats, 'Final gameover snapshot must include matchStats for p2');
 
   loop.destroy();
   console.log(
@@ -973,6 +984,57 @@ function testCreativeTankBotAI(): void {
   console.log('[PASS] Creative TankBotAI: bullet evasion, cover bank-shot scan, and reload-cycle flanking verified');
 }
 
+function testTankSpeedSettingAndScaling(): void {
+  const { io, roomStates } = createMockServer();
+  const manager = new RoomManager(io);
+  manager.createRoom('host-1', 'HostPlayer');
+  assert.equal(
+    roomStates[roomStates.length - 1].settings.tankSpeed,
+    TANK_DEFAULT_SPEED,
+    'Default room settings must include tankSpeed = 1.5'
+  );
+
+  manager.updateSettings('host-1', { tankSpeed: 2 });
+  assert.equal(roomStates[roomStates.length - 1].settings.tankSpeed, 2);
+
+  // Near-match within 0.001 snaps cleanly; invalid speed is ignored
+  manager.updateSettings('host-1', { tankSpeed: 0.7502 as never });
+  assert.equal(roomStates[roomStates.length - 1].settings.tankSpeed, 0.75);
+  manager.updateSettings('host-1', { tankSpeed: 99 as never });
+  assert.equal(roomStates[roomStates.length - 1].settings.tankSpeed, 0.75);
+  manager.handleDisconnect('host-1');
+
+  for (const speed of [0.75, 1.5, 2] as const) {
+    const mode = new TankMode();
+    mode.init(makePlayers(2), makeTankSettings({ tankMap: 'rocks', tankSpeed: speed }));
+    const snap = mode.getSnapshot(1, 'playing', 0);
+    assert.equal(snap.tankSpeed, speed, `Snapshot must report tankSpeed=${speed}`);
+
+    // Verify turn rate and bullet speed scale linearly from 1.5x baseline
+    const before = mode.getTankDebug('p1')!;
+    mode.applyInput('p1', { seq: 1, moveX: 1, moveY: 0, action: true });
+    mode.step(PHYSICS_TICK_MS);
+    const after = mode.getTankDebug('p1')!;
+    const expectedTurn = getTankTurnRate(speed) * (PHYSICS_TICK_MS / 1000);
+    const actualTurn = Math.abs(shortestAngleDiff(after.angle, before.angle));
+    assert.ok(
+      Math.abs(actualTurn - expectedTurn) < 1e-4,
+      `speed=${speed}: expected turn ${expectedTurn.toFixed(5)}, got ${actualTurn.toFixed(5)}`
+    );
+
+    const bullets = mode.getBulletsDebug();
+    assert.equal(bullets.length, 1);
+    const bulletSpeed = Math.hypot(bullets[0].vx, bullets[0].vy);
+    assert.ok(
+      Math.abs(bulletSpeed - getTankBulletSpeed(speed)) < 1e-3,
+      `speed=${speed}: expected bulletSpeed=${getTankBulletSpeed(speed)}, got ${bulletSpeed}`
+    );
+    mode.destroy();
+  }
+
+  console.log('[PASS] Tank Speed Setting & Scaling: RoomManager validation, snapshot tankSpeed, turn & bullet scaling verified');
+}
+
 testTankTreadControls();
 testBulletBounceAndDestroy();
 testReloadTimer();
@@ -988,4 +1050,5 @@ testTankDesiredAngleAndSeq();
 testTankMomentum();
 testTankWinGameOverTick();
 testCreativeTankBotAI();
+testTankSpeedSettingAndScaling();
 console.log('ALL VERIFICATION CHECKS PASSED');

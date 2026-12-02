@@ -7,6 +7,7 @@ import {
   type RoomState,
 } from '@action24/shared';
 import { socketClient } from '../network/SocketClient';
+import { TankIcon } from './TankIcon';
 
 export interface VictoryModalProps {
   room: RoomState;
@@ -83,12 +84,12 @@ export function VictoryModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#181715]/80 p-4">
+    <div className="animate-victory-backdrop fixed inset-0 z-50 flex items-center justify-center bg-[#181715]/60 p-4 backdrop-blur-[3px]">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="victory-modal-title"
-        className="animate-modal-enter max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] sm:p-5"
+        className="animate-victory-enter max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] sm:p-5"
       >
         <div className="pb-3.5 text-center">
           {winnerText !== 'Match Over' && (
@@ -133,35 +134,65 @@ export function VictoryModal({
         <div className="divide-y divide-[#3A3631] border-y border-[#3A3631]">
           {entries.map(({ player, score, lap }, index) => {
             const isLocal = player.id === localPlayerId;
+            const displayColor = showTeamScores ? TEAM_COLORS[player.team] : player.color;
+            const stats = mode === 'tank' ? snapshot?.matchStats?.[player.id] : undefined;
+            const accuracyPct =
+              stats && stats.shotsFired > 0
+                ? Math.round((stats.hits / stats.shotsFired) * 100)
+                : 0;
             return (
               <div
                 key={player.id}
                 className="flex items-center justify-between gap-3 py-2.5"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="w-6 font-mono text-xs font-bold text-[#A8A29E] tabular-nums">
+                  <span className="w-6 shrink-0 font-mono text-xs font-bold text-[#A8A29E] tabular-nums">
                     #{index + 1}
                   </span>
-                  <span
-                    className="h-3 w-3 shrink-0 rounded-full"
-                    style={{ backgroundColor: player.color }}
-                  />
-                  <span className="truncate text-sm font-bold text-[#F5F5F4]">
-                    {player.name}
-                  </span>
-                  {isLocal && (
-                    <span className="text-xs font-medium text-[#D97706]">You</span>
+                  {mode === 'tank' ? (
+                    <TankIcon color={displayColor} className="h-5 w-7 shrink-0" />
+                  ) : (
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-full"
+                      style={{ backgroundColor: player.color }}
+                    />
                   )}
-                  {player.isBot && (
-                    <span className="rounded bg-[#2C2925] px-1.5 py-0.5 text-[11px] font-semibold text-[#A8A29E]">
-                      Bot
-                    </span>
-                  )}
-                  {showTeamScores && (
-                    <span className="text-[11px] font-semibold text-[#A8A29E]">
-                      {player.team === 0 ? 'Red' : 'Blue'}
-                    </span>
-                  )}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="truncate text-sm font-bold text-[#F5F5F4]">
+                        {player.name}
+                      </span>
+                      {isLocal && (
+                        <span className="text-xs font-medium text-[#D97706]">You</span>
+                      )}
+                      {player.isBot && (
+                        <span className="rounded bg-[#2C2925] px-1.5 py-0.5 text-[11px] font-semibold text-[#A8A29E]">
+                          Bot
+                        </span>
+                      )}
+                      {showTeamScores && (
+                        <span className="text-[11px] font-semibold text-[#A8A29E]">
+                          {player.team === 0 ? 'Red' : 'Blue'}
+                        </span>
+                      )}
+                    </div>
+                    {stats && (
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-medium text-[#A8A29E] tabular-nums">
+                        <span>
+                          {stats.kills} {stats.kills === 1 ? 'kill' : 'kills'}
+                        </span>
+                        <span>{accuracyPct}% acc</span>
+                        <span>
+                          {stats.shotsFired} {stats.shotsFired === 1 ? 'shot' : 'shots'}
+                        </span>
+                        {stats.bankKills > 0 && (
+                          <span className="font-semibold text-[#D97706]">
+                            {stats.bankKills} {stats.bankKills === 1 ? 'bank shot' : 'bank shots'}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <span className="shrink-0 font-mono text-sm font-bold text-[#F5F5F4] tabular-nums">

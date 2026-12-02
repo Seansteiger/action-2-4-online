@@ -9,6 +9,7 @@ import {
   type RoomState,
 } from '@action24/shared';
 import { socketClient } from '../network/SocketClient';
+import { isFullscreenSupported, toggleFullscreen, useIsFullscreen } from '../utils/displayMode';
 
 export interface HudOverlayProps {
   room: RoomState;
@@ -32,9 +33,10 @@ export function HudOverlay({
   onOpenSettings,
   onLeaveRoom,
 }: HudOverlayProps): JSX.Element {
-  const [hintDismissed, setHintDismissed] = useState(false);
   const [soccerHintDismissed, setSoccerHintDismissed] = useState(false);
   const [soccerHintExpired, setSoccerHintExpired] = useState(false);
+  const fullscreenActive = useIsFullscreen();
+  const canFullscreen = isFullscreenSupported();
 
   const settings = room.settings ?? DEFAULT_ROOM_SETTINGS;
   const mode = snapshot?.mode ?? room.mode;
@@ -100,14 +102,29 @@ export function HudOverlay({
         : 'GO!'
       : null;
 
+  const isGameOver = phase === 'gameover';
+  const interactivePointerClass = isGameOver ? 'pointer-events-none' : 'pointer-events-auto';
+
   return (
-    <div className="pointer-events-none fixed inset-0 z-40 flex flex-col justify-between p-2.5 sm:p-3">
-      {/* Top Bar: Exit (Left) + Score Strip (Center) + Settings (Right) */}
+    <div
+      aria-hidden={isGameOver}
+      className={`pointer-events-none fixed inset-0 z-40 flex flex-col justify-between transition-opacity duration-300 ${
+        isGameOver ? 'opacity-0' : 'opacity-100'
+      }`}
+      style={{
+        paddingTop: 'max(0.5rem, env(safe-area-inset-top))',
+        paddingLeft: 'max(0.625rem, env(safe-area-inset-left))',
+        paddingRight: 'max(0.625rem, env(safe-area-inset-right))',
+        paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
+      }}
+    >
+      {/* Top Bar: Exit (Left) + Score Strip (Center) + Fullscreen & Settings (Right) */}
       <div className="flex items-start justify-between gap-2">
         <button
           type="button"
+          disabled={isGameOver}
           onClick={() => (onLeaveRoom ? onLeaveRoom() : socketClient.leaveRoom())}
-          className="pointer-events-auto shrink-0 rounded-[10px] border border-[#3A3631] bg-[#181715]/85 px-3 py-1.5 text-xs font-bold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer"
+          className={`${interactivePointerClass} shrink-0 rounded-[10px] border border-[#3A3631] bg-[#181715]/85 px-2.5 py-1 text-xs font-bold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer sm:px-3 sm:py-1.5 [@media(max-height:500px)]:py-1`}
         >
           Exit
         </button>
@@ -247,28 +264,70 @@ export function HudOverlay({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          aria-label="Settings"
-          className="pointer-events-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border border-[#3A3631] bg-[#181715]/85 text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={2}
-            aria-hidden="true"
-            className="h-4 w-4"
+        <div className="flex shrink-0 items-center gap-1.5">
+          {canFullscreen && (
+            <button
+              type="button"
+              disabled={isGameOver}
+              onClick={() => void toggleFullscreen()}
+              aria-label={fullscreenActive ? 'Exit fullscreen' : 'Enter fullscreen'}
+              title={fullscreenActive ? 'Exit fullscreen' : 'Enter fullscreen'}
+              className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-[#3A3631] bg-[#181715]/85 text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
+            >
+              {fullscreenActive ? (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="h-4 w-4"
+                >
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />
+                </svg>
+              ) : (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="h-4 w-4"
+                >
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+                </svg>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={isGameOver}
+            onClick={onOpenSettings}
+            aria-label="Settings"
+            className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-[#3A3631] bg-[#181715]/85 text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
           >
-            <circle cx="12" cy="12" r="3" />
-            <path
-              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </button>
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              aria-hidden="true"
+              className="h-4 w-4"
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+        </div>
       </div>
 
       {/* Center Overlays: Countdown & Round Banner */}
@@ -308,23 +367,6 @@ export function HudOverlay({
           </div>
         </div>
       )}
-
-      {/* Narrow Portrait Landscape Hint (only shown on narrow portrait devices until dismissed) */}
-      <div className="flex justify-center">
-        {!hintDismissed && (
-          <div className="portrait-narrow-only pointer-events-auto mx-auto w-full max-w-xs items-center justify-between gap-2 rounded-[12px] border border-[#3A3631] bg-[#22201D]/95 px-3 py-2 text-xs font-medium text-[#F5F5F4]">
-            <span>Rotate to landscape for a wider view</span>
-            <button
-              type="button"
-              onClick={() => setHintDismissed(true)}
-              aria-label="Dismiss landscape hint"
-              className="rounded-[8px] bg-[#2C2925] px-2 py-1 text-xs font-semibold text-[#A8A29E] transition-[transform,background-color] duration-150 hover:bg-[#3A3631] hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
-        )}
-      </div>
     </div>
   );
 }

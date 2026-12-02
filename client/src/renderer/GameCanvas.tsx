@@ -3,11 +3,14 @@ import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
   buildTaperedCapsuleVertices,
+  getTankSpeedScale,
+  getTankTurnRate,
   lerpAngle,
   PHYSICS_TICK_HZ,
   polygonCentroid,
   stepTankDriveVelocity,
   TANK_CONFIG,
+  TANK_DEFAULT_SPEED,
   TANK_MAPS,
   type GameModeId,
   type GameSnapshot,
@@ -23,6 +26,7 @@ import {
   ParticleSystem,
   SkidMarkSystem,
   triggerTankRecoil,
+  type VictoryDanceVisual,
 } from './drawArena';
 import { soundEngine } from './SoundEngine';
 
@@ -65,6 +69,72 @@ interface PendingTankInput {
   moveY: number;
   angle: number;
   dtSec: number;
+}
+
+interface VictorySequenceState {
+  active: boolean;
+  startedAtMs: number;
+  mode: GameModeId;
+  winnerId: string | null;
+  winnerX: number;
+  winnerY: number;
+  baseAngle: number;
+  winnerColor: string;
+  wave2Fired: boolean;
+  muzzlePopFired: boolean;
+  lastAmbientMs: number;
+}
+
+function createInitialVictoryState(): VictorySequenceState {
+  return {
+    active: false,
+    startedAtMs: 0,
+    mode: 'tank',
+    winnerId: null,
+    winnerX: ARENA_WIDTH / 2,
+    winnerY: ARENA_HEIGHT / 2,
+    baseAngle: 0,
+    winnerColor: '#EAB308',
+    wave2Fired: false,
+    muzzlePopFired: false,
+    lastAmbientMs: 0,
+  };
+}
+
+function selectWinningTank(
+  snapshot: GameSnapshot,
+  players: PlayerInfo[]
+): GameSnapshot['entities'][number] | null {
+  const tanks = snapshot.entities.filter((e) => e.kind === 'tank');
+  if (tanks.length === 0) return null;
+
+  const aliveTanks = tanks.filter((e) => e.hp === undefined || e.hp > 0);
+  const candidates = aliveTanks.length > 0 ? aliveTanks : tanks;
+
+  let winningTeam: 0 | 1 | null = null;
+  if (snapshot.teamMode && snapshot.teamScores) {
+    if (snapshot.teamScores[0] > snapshot.teamScores[1]) winningTeam = 0;
+    else if (snapshot.teamScores[1] > snapshot.teamScores[0]) winningTeam = 1;
+  }
+
+  let best = candidates[0];
+  let bestScore = -Infinity;
+  let bestTeamMatch = -1;
+
+  for (const tank of candidates) {
+    const ownerKey = tank.ownerId ?? tank.id;
+    const score = snapshot.scores[ownerKey] ?? 0;
+    const playerTeam = tank.team ?? players.find((p) => p.id === ownerKey)?.team;
+    const teamMatch = winningTeam !== null && playerTeam === winningTeam ? 1 : 0;
+
+    if (teamMatch > bestTeamMatch || (teamMatch === bestTeamMatch && score > bestScore)) {
+      best = tank;
+      bestScore = score;
+      bestTeamMatch = teamMatch;
+    }
+  }
+
+  return best;
 }
 
 type ClientTankObstacle =
@@ -261,9 +331,17 @@ function stepPredictedTankMotion(
   angle: number,
   moveY: number,
   dtSec: number,
-  obstacles: ReadonlyArray<ClientTankObstacle>
+  obstacles: ReadonlyArray<ClientTankObstacle>,
+  speedMultiplier: number
 ): { x: number; y: number; vx: number; vy: number } {
-  const { vx: nextVx, vy: nextVy } = stepTankDriveVelocity(vx, vy, angle, moveY, dtSec);
+  const { vx: nextVx, vy: nextVy } = stepTankDriveVelocity(
+    vx,
+    vy,
+    angle,
+    moveY,
+    dtSec,
+    speedMultiplier
+  );
   const frameSteps = dtSec * PHYSICS_TICK_HZ;
   const nextX = x + nextVx * frameSteps;
   const nextY = y + nextVy * frameSteps;
@@ -285,15 +363,69 @@ function normalizeAngle(angle: number): number {
   return a;
 }
 
-function computeFittedSize(containerW: number, containerH: number): CanvasViewportSize {
-  const safeW = Math.max(1, containerW);
-  const safeH = Math.max(1, containerH);
-  const scale = Math.min(safeW / ARENA_WIDTH, safeH / ARENA_HEIGHT);
+interface WorldViewBounds {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const FULL_ARENA_VIEW: WorldViewBounds = { x: 0, y: 0, w: ARENA_WIDTH, h: ARENA_HEIGHT };
+const TANK_VIEW_BOUNDS_CACHE = new Map<TankMapId, WorldViewBounds>();
+
+function getArenaViewBounds(snapshot: GameSnapshot): WorldViewBounds {
+  if (snapshot.mode !== 'tank') {
+    return FULL_ARENA_VIEW;
+  }
+  const mapId = snapshot.mapId;
+  if (!mapId || !(mapId in TANK_MAPS)) {
+    return FULL_ARENA_VIEW;
+  }
+  const typedId = mapId as TankMapId;
+  const cached = TANK_VIEW_BOUNDS_CACHE.get(typedId);
+  if (cached) {
+    return cached;
+  }
+
+  const hole = TANK_MAPS[typedId].visualObstacles?.[0]?.holes?.[0];
+  if (!hole || hole.length < 3) {
+    TANK_VIEW_BOUNDS_CACHE.set(typedId, FULL_ARENA_VIEW);
+    return FULL_ARENA_VIEW;
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of hole) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+
+  const pad = 14;
+  const x0 = Math.max(0, minX - pad);
+  const y0 = Math.max(0, minY - pad);
+  const x1 = Math.min(ARENA_WIDTH, maxX + pad);
+  const y1 = Math.min(ARENA_HEIGHT, maxY + pad);
+
+  const bounds: WorldViewBounds = {
+    x: x0,
+    y: y0,
+    w: Math.max(1, x1 - x0),
+    h: Math.max(1, y1 - y0),
+  };
+  TANK_VIEW_BOUNDS_CACHE.set(typedId, bounds);
+  return bounds;
+}
+
+function computeViewportSize(containerW: number, containerH: number): CanvasViewportSize {
   const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
 
   return {
-    width: Math.max(1, Math.floor(ARENA_WIDTH * scale)),
-    height: Math.max(1, Math.floor(ARENA_HEIGHT * scale)),
+    width: Math.max(1, Math.round(containerW)),
+    height: Math.max(1, Math.round(containerH)),
     dpr,
   };
 }
@@ -324,6 +456,7 @@ export function GameCanvas({
   const isSoccerPlayableRef = useRef<boolean>(false);
   const traumaRef = useRef<number>(0);
   const goalFlashRef = useRef<number>(0);
+  const victoryRef = useRef<VictorySequenceState>(createInitialVictoryState());
 
   const playersRef = useRef(players);
   playersRef.current = players;
@@ -347,7 +480,7 @@ export function GameCanvas({
     const updateSize = () => {
       const rect = container.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const next = computeFittedSize(rect.width, rect.height);
+      const next = computeViewportSize(rect.width, rect.height);
       setSize((prev) =>
         prev.width === next.width && prev.height === next.height && prev.dpr === next.dpr
           ? prev
@@ -360,10 +493,15 @@ export function GameCanvas({
     const observer = new ResizeObserver(updateSize);
     observer.observe(container);
     window.addEventListener('resize', updateSize);
+    window.addEventListener('orientationchange', updateSize);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', updateSize);
 
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', updateSize);
+      window.removeEventListener('orientationchange', updateSize);
+      vv?.removeEventListener('resize', updateSize);
     };
   }, []);
 
@@ -386,14 +524,19 @@ export function GameCanvas({
       if (canvas && ctx) {
         const snapshot = socketClient.getInterpolatedSnapshot(Date.now());
         const latestSnapshot = socketClient.getLatestSnapshot() ?? snapshot;
-        const scaleX = canvas.width / ARENA_WIDTH;
-        const scaleY = canvas.height / ARENA_HEIGHT;
 
         ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.fillStyle = '#18181B';
+        ctx.fillStyle = '#181715';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         if (snapshot) {
+          const tankSpeed = latestSnapshot?.tankSpeed ?? snapshot.tankSpeed ?? TANK_DEFAULT_SPEED;
+          const view = getArenaViewBounds(snapshot);
+          const scale = Math.min(canvas.width / view.w, canvas.height / view.h);
+          const offsetX = (canvas.width - view.w * scale) / 2 - view.x * scale;
+          const offsetY = (canvas.height - view.h * scale) / 2 - view.y * scale;
+          const viewCenterX = view.x + view.w / 2;
+          const viewCenterY = view.y + view.h / 2;
           const mapKey = snapshot.mapId ?? null;
           if (lastModeRef.current !== snapshot.mode || lastMapIdRef.current !== mapKey) {
             particlesRef.current.clear();
@@ -401,6 +544,7 @@ export function GameCanvas({
             traumaRef.current = 0;
             goalFlashRef.current = 0;
             lastPhaseRef.current = null;
+            victoryRef.current.active = false;
             if (snapshot.mode !== 'soccer') {
               soccerDragRef.current = null;
               inputManager.setSoccerAim(undefined, 0);
@@ -478,6 +622,55 @@ export function GameCanvas({
             onSnapshotUpdateRef.current?.(snapshot);
           }
 
+          // Victory sequence lifecycle: trigger immediately on gameover, reset on any other phase
+          if (snapshot.phase !== 'gameover') {
+            victoryRef.current.active = false;
+          } else if (!victoryRef.current.active) {
+            if (snapshot.mode === 'tank') {
+              const winnerTank = selectWinningTank(snapshot, playersRef.current);
+              const winnerX = winnerTank ? winnerTank.x : ARENA_WIDTH / 2;
+              const winnerY = winnerTank ? winnerTank.y : ARENA_HEIGHT * 0.4;
+              const baseAngle = winnerTank ? winnerTank.angle : 0;
+              const ownerKey = winnerTank ? (winnerTank.ownerId ?? winnerTank.id) : null;
+              const winnerColor =
+                winnerTank?.color ??
+                (ownerKey ? playersRef.current.find((p) => p.id === ownerKey)?.color : undefined) ??
+                '#EAB308';
+
+              victoryRef.current = {
+                active: true,
+                startedAtMs: nowMs,
+                mode: snapshot.mode,
+                winnerId: winnerTank ? winnerTank.id : null,
+                winnerX,
+                winnerY,
+                baseAngle,
+                winnerColor,
+                wave2Fired: false,
+                muzzlePopFired: false,
+                lastAmbientMs: nowMs,
+              };
+              particlesRef.current.spawnWinConfetti(winnerX, winnerY, winnerColor);
+            } else {
+              const focusX = ARENA_WIDTH / 2;
+              const focusY = ARENA_HEIGHT * 0.4;
+              victoryRef.current = {
+                active: true,
+                startedAtMs: nowMs,
+                mode: snapshot.mode,
+                winnerId: null,
+                winnerX: focusX,
+                winnerY: focusY,
+                baseAngle: 0,
+                winnerColor: '#EAB308',
+                wave2Fired: false,
+                muzzlePopFired: false,
+                lastAmbientMs: nowMs,
+              };
+              particlesRef.current.spawnWinConfetti(focusX, focusY);
+            }
+          }
+
           const isPlaying = snapshot.phase === 'playing' && !snapshot.roundBanner;
 
           // Local drift skid audio pulse
@@ -502,7 +695,10 @@ export function GameCanvas({
             );
             if (localEntity && (snapshot.mode !== 'tank' || (localEntity.hp ?? 1) > 0)) {
               const speed = Math.hypot(localEntity.vx, localEntity.vy);
-              const maxSpeed = snapshot.mode === 'tank' ? TANK_CONFIG.forwardSpeed : 7.2;
+              const maxSpeed =
+                snapshot.mode === 'tank'
+                  ? TANK_CONFIG.forwardSpeed * getTankSpeedScale(tankSpeed)
+                  : 7.2;
               soundEngine.updateEngineHum(snapshot.mode, true, Math.min(1, speed / maxSpeed));
             } else {
               soundEngine.updateEngineHum(snapshot.mode, false, 0);
@@ -515,15 +711,15 @@ export function GameCanvas({
           goalFlashRef.current = Math.max(0, goalFlashRef.current - dtSec * 1.8);
           const shake = traumaRef.current * traumaRef.current;
 
-          ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+          ctx.setTransform(scale, 0, 0, scale, offsetX, offsetY);
           ctx.save();
           if (shake > 0.001) {
-            const offsetX = (Math.random() * 2 - 1) * 10 * shake;
-            const offsetY = (Math.random() * 2 - 1) * 10 * shake;
+            const shakeX = (Math.random() * 2 - 1) * 10 * shake;
+            const shakeY = (Math.random() * 2 - 1) * 10 * shake;
             const rot = (Math.random() * 2 - 1) * 0.006 * shake;
-            ctx.translate(ARENA_WIDTH / 2 + offsetX, ARENA_HEIGHT / 2 + offsetY);
+            ctx.translate(viewCenterX + shakeX, viewCenterY + shakeY);
             ctx.rotate(rot);
-            ctx.translate(-ARENA_WIDTH / 2, -ARENA_HEIGHT / 2);
+            ctx.translate(-viewCenterX, -viewCenterY);
           }
 
           const localSoccerAim = isSoccerPlayable ? inputManager.getSoccerPreview() : undefined;
@@ -585,7 +781,7 @@ export function GameCanvas({
 
                 if (isRotating) {
                   pred.angle = normalizeAngle(
-                    pred.angle + moveX * TANK_CONFIG.turnRateRadPerSec * dtSec
+                    pred.angle + moveX * getTankTurnRate(tankSpeed) * dtSec
                   );
                   lastRotateActiveMsRef.current = nowMs;
                 }
@@ -631,7 +827,8 @@ export function GameCanvas({
                   pred.angle,
                   moveY,
                   dtSec,
-                  obstacles
+                  obstacles,
+                  tankSpeed
                 );
                 pred.x = stepped.x;
                 pred.y = stepped.y;
@@ -672,7 +869,8 @@ export function GameCanvas({
                         entry.angle,
                         entry.moveY,
                         entry.dtSec,
-                        obstacles
+                        obstacles,
+                        tankSpeed
                       );
                       reconX = sim.x;
                       reconY = sim.y;
@@ -720,6 +918,135 @@ export function GameCanvas({
             }
           }
 
+          // Per-frame victory confetti waves, smooth camera zoom, and Tank victory dance
+          let victoryDance: VictoryDanceVisual | undefined;
+          let hasVictoryZoom = false;
+          let easedZoom = 0;
+          let camZoom = 1;
+          let camX = viewCenterX;
+          let camY = viewCenterY;
+
+          if (victoryRef.current.active) {
+            const victory = victoryRef.current;
+            const elapsedSec = Math.max(0, (nowMs - victory.startedAtMs) / 1000);
+
+            if (elapsedSec >= 0.65 && !victory.wave2Fired) {
+              victory.wave2Fired = true;
+              particlesRef.current.spawnWinConfetti(
+                victory.winnerX,
+                victory.winnerY,
+                victory.winnerColor
+              );
+            }
+
+            if (victory.mode === 'tank' && victory.winnerId) {
+              hasVictoryZoom = true;
+              const zoomT = Math.min(1, elapsedSec / 0.95);
+              easedZoom = 1 - Math.pow(1 - zoomT, 3);
+              camZoom = 1 + (2.35 - 1) * easedZoom;
+
+              const halfW = view.w / (2 * camZoom);
+              const halfH = view.h / (2 * camZoom);
+              const clampedWinnerX = Math.max(
+                view.x + halfW,
+                Math.min(view.x + view.w - halfW, victory.winnerX)
+              );
+              const clampedWinnerY = Math.max(
+                view.y + halfH,
+                Math.min(view.y + view.h - halfH, victory.winnerY)
+              );
+              camX = viewCenterX + (clampedWinnerX - viewCenterX) * easedZoom;
+              camY = viewCenterY + (clampedWinnerY - viewCenterY) * easedZoom;
+
+              // Choreography: settle -> 360° celebratory spin -> cannon pop + wiggle-nod -> calm idle
+              let danceAngle = victory.baseAngle;
+              let danceScale = 1;
+              let treadSpin = 0;
+
+              if (elapsedSec < 0.68) {
+                danceAngle = victory.baseAngle;
+                danceScale = 1;
+                treadSpin = 0;
+              } else if (elapsedSec < 1.48) {
+                const u = (elapsedSec - 0.68) / 0.80;
+                const eased =
+                  u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+                danceAngle = victory.baseAngle + eased * Math.PI * 2;
+                danceScale = 1 + 0.10 * Math.sin(u * Math.PI);
+                treadSpin = 4.5;
+              } else if (elapsedSec < 2.45) {
+                const u = (elapsedSec - 1.48) / 0.97;
+                danceAngle =
+                  victory.baseAngle + Math.sin(u * Math.PI * 4) * 0.24 * (1 - u * 0.35);
+                danceScale = 1 + 0.04 * Math.abs(Math.sin(u * Math.PI * 2));
+                treadSpin = 1.8 * Math.abs(Math.cos(u * Math.PI * 4));
+              } else {
+                danceAngle =
+                  victory.baseAngle + Math.sin((elapsedSec - 2.45) * 2.1) * 0.08;
+                danceScale = 1;
+                treadSpin = 0;
+              }
+
+              if (elapsedSec >= 1.45 && !victory.muzzlePopFired) {
+                victory.muzzlePopFired = true;
+                triggerTankRecoil(victory.winnerId);
+                const muzzleOffset = TANK_CONFIG.radius * 1.65;
+                const muzzleX = victory.winnerX + Math.cos(victory.baseAngle) * muzzleOffset;
+                const muzzleY = victory.winnerY + Math.sin(victory.baseAngle) * muzzleOffset;
+                particlesRef.current.spawnMuzzleConfettiPop(
+                  muzzleX,
+                  muzzleY,
+                  victory.baseAngle,
+                  victory.winnerColor
+                );
+              }
+
+              const crownAlpha = Math.min(1, Math.max(0, (elapsedSec - 1.15) / 0.45));
+              const crownBobY = Math.sin(elapsedSec * 3.4) * 2.5;
+
+              victoryDance = {
+                winnerId: victory.winnerId,
+                scale: danceScale,
+                crownAlpha,
+                crownBobY,
+                treadSpin,
+              };
+
+              renderSnapshot = {
+                ...renderSnapshot,
+                entities: renderSnapshot.entities.map((ent) =>
+                  ent.kind === 'tank' && ent.id === victory.winnerId
+                    ? {
+                        ...ent,
+                        x: victory.winnerX,
+                        y: victory.winnerY,
+                        vx: 0,
+                        vy: 0,
+                        angle: danceAngle,
+                        hp: ent.hp === 0 ? 1 : ent.hp,
+                      }
+                    : ent
+                ),
+              };
+            }
+
+            if (elapsedSec >= 1.1 && nowMs - victory.lastAmbientMs >= 750) {
+              victory.lastAmbientMs = nowMs;
+              particlesRef.current.spawnAmbientConfetti(
+                camX,
+                camY,
+                view.w / camZoom,
+                view.h / camZoom
+              );
+            }
+          }
+
+          if (hasVictoryZoom) {
+            ctx.translate(viewCenterX, viewCenterY);
+            ctx.scale(camZoom, camZoom);
+            ctx.translate(-camX, -camY);
+          }
+
           drawArena(
             ctx,
             renderSnapshot,
@@ -729,10 +1056,42 @@ export function GameCanvas({
             dtSec,
             localSoccerAim,
             skidMarksRef.current,
-            goalFlashRef.current
+            goalFlashRef.current,
+            victoryDance
           );
           ctx.restore();
+
+          if (hasVictoryZoom && easedZoom > 0.005) {
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            const cx = canvas.width / 2;
+            const cy = canvas.height / 2;
+            const innerR = Math.min(canvas.width, canvas.height) * 0.24;
+            const outerR = Math.hypot(cx, cy);
+            const vignette = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+            vignette.addColorStop(0, 'rgba(16, 15, 13, 0)');
+            vignette.addColorStop(1, `rgba(16, 15, 13, ${(0.34 * easedZoom).toFixed(3)})`);
+            ctx.fillStyle = vignette;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.restore();
+          } else if (snapshot.mode === 'tank') {
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            const cx = canvas.width / 2;
+            const cy = canvas.height / 2;
+            const innerR = Math.min(view.w, view.h) * scale * 0.48;
+            const outerR = Math.hypot(cx, cy);
+            if (outerR > innerR + 8) {
+              const rockDepth = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+              rockDepth.addColorStop(0, 'rgba(16, 14, 12, 0)');
+              rockDepth.addColorStop(1, 'rgba(16, 14, 12, 0.22)');
+              ctx.fillStyle = rockDepth;
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+            ctx.restore();
+          }
         } else {
+          victoryRef.current.active = false;
           predictedTankRef.current = null;
           pendingTankInputsRef.current = [];
           lastAckedSeqRef.current = 0;
@@ -742,9 +1101,9 @@ export function GameCanvas({
           inputManager.setPredictedTankAngle(undefined);
           isSoccerPlayableRef.current = false;
           soundEngine.updateEngineHum('tank', false, 0);
-          ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
-          ctx.fillStyle = '#18181B';
-          ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.fillStyle = '#181715';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
         }
       }
 
@@ -852,17 +1211,13 @@ export function GameCanvas({
       onPointerMove={handleCanvasPointerMove}
       onPointerUp={(e) => handleCanvasPointerEnd(e, true)}
       onPointerCancel={(e) => handleCanvasPointerEnd(e, false)}
-      className="relative flex h-full w-full items-center justify-center overflow-hidden bg-neutral-950 touch-none select-none"
+      className="relative h-full w-full overflow-hidden bg-[#181715] touch-none select-none"
     >
       <canvas
         ref={canvasRef}
         width={backingWidth}
         height={backingHeight}
-        style={{
-          width: `${size.width}px`,
-          height: `${size.height}px`,
-        }}
-        className="block rounded-lg shadow-2xl ring-1 ring-neutral-800/80 touch-none select-none"
+        className="block h-full w-full touch-none select-none"
       />
     </div>
   );

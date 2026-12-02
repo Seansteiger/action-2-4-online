@@ -6,6 +6,7 @@ import {
   SOCCER_CONFIG,
   SOCCER_GOAL_HEIGHTS,
   TANK_MAPS,
+  type GameModeId,
   type RaceTrackId,
   type SoccerGoalSize,
   type TankMapId,
@@ -419,11 +420,6 @@ export class TextureAtlas {
     bctx.fillStyle = vig;
     bctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
 
-    // Outer slate/earth rim framing the arena
-    bctx.strokeStyle = '#3F3A34';
-    bctx.lineWidth = 10;
-    bctx.strokeRect(5, 5, ARENA_WIDTH - 10, ARENA_HEIGHT - 10);
-
     // Bake static 3-layer beveled obstacles once into the cached offscreen floor
     const visualObstacles = TANK_MAPS[mapId]?.visualObstacles;
     if (visualObstacles && visualObstacles.length > 0) {
@@ -451,11 +447,6 @@ export class TextureAtlas {
     // Warm wood-grain stadium border
     bctx.fillStyle = this.woodPattern ?? '#7C5230';
     bctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
-
-    // Dark outer trim frame
-    bctx.strokeStyle = '#2B170A';
-    bctx.lineWidth = 8;
-    bctx.strokeRect(4, 4, ARENA_WIDTH - 8, ARENA_HEIGHT - 8);
 
     // Alternating vertical mowed emerald grass stripes (#2E8B3E and #277A35)
     const stripes = 12;
@@ -713,6 +704,55 @@ export class TextureAtlas {
     this.raceFloors.set(trackId, c);
     return c;
   }
+
+  public drawBackdropBleed(
+    ctx: CanvasRenderingContext2D,
+    mode: GameModeId,
+    canvasW: number,
+    canvasH: number
+  ): void {
+    let minX = -ARENA_WIDTH;
+    let minY = -ARENA_HEIGHT;
+    let maxX = ARENA_WIDTH * 2;
+    let maxY = ARENA_HEIGHT * 2;
+
+    const transform = ctx.getTransform();
+    if (typeof transform.invertSelf === 'function') {
+      const inv = transform.invertSelf();
+      const corners = [
+        inv.transformPoint(new DOMPoint(0, 0)),
+        inv.transformPoint(new DOMPoint(canvasW, 0)),
+        inv.transformPoint(new DOMPoint(canvasW, canvasH)),
+        inv.transformPoint(new DOMPoint(0, canvasH)),
+      ];
+      minX = Math.min(corners[0].x, corners[1].x, corners[2].x, corners[3].x) - 4;
+      maxX = Math.max(corners[0].x, corners[1].x, corners[2].x, corners[3].x) + 4;
+      minY = Math.min(corners[0].y, corners[1].y, corners[2].y, corners[3].y) - 4;
+      maxY = Math.max(corners[0].y, corners[1].y, corners[2].y, corners[3].y) + 4;
+    }
+
+    const w = maxX - minX;
+    const h = maxY - minY;
+
+    ctx.save();
+    if (mode === 'tank') {
+      ctx.fillStyle = this.rockPattern ?? '#6E675E';
+      ctx.fillRect(minX, minY, w, h);
+    } else if (mode === 'soccer') {
+      ctx.fillStyle = this.woodPattern ?? '#7C5230';
+      ctx.fillRect(minX, minY, w, h);
+    } else {
+      ctx.fillStyle = this.grassPattern ?? '#2A8139';
+      ctx.fillRect(minX, minY, w, h);
+
+      ctx.fillStyle = 'rgba(20, 80, 30, 0.14)';
+      const startStripeX = Math.floor(minX / 64) * 64;
+      for (let x = startStripeX; x <= maxX; x += 64) {
+        ctx.fillRect(x, minY, 32, h);
+      }
+    }
+    ctx.restore();
+  }
 }
 
 export function tracePolyPath(
@@ -820,17 +860,19 @@ export function drawTankVisualObstacles(
     traceObstaclePath(0, 0);
     ctx.clip('evenodd');
 
-    const lightGrad = ctx.createLinearGradient(bounds.minX, bounds.minY, bounds.maxX, bounds.maxY);
-    lightGrad.addColorStop(0, 'rgba(255, 250, 240, 0.18)');
-    lightGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0)');
-    lightGrad.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
-    ctx.fillStyle = lightGrad;
-    ctx.fillRect(
-      bounds.minX - 2,
-      bounds.minY - 2,
-      bounds.maxX - bounds.minX + 4,
-      bounds.maxY - bounds.minY + 4
-    );
+    if (obs.isInterior !== false) {
+      const lightGrad = ctx.createLinearGradient(bounds.minX, bounds.minY, bounds.maxX, bounds.maxY);
+      lightGrad.addColorStop(0, 'rgba(255, 250, 240, 0.18)');
+      lightGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0)');
+      lightGrad.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
+      ctx.fillStyle = lightGrad;
+      ctx.fillRect(
+        bounds.minX - 2,
+        bounds.minY - 2,
+        bounds.maxX - bounds.minX + 4,
+        bounds.maxY - bounds.minY + 4
+      );
+    }
 
     // Top-left sunlit highlight rim & bottom-right shadow bevel
     ctx.lineJoin = 'round';

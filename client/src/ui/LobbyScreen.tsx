@@ -8,7 +8,10 @@ import {
   PLAYER_COLORS,
   RACE_HANDLING_CONFIG,
   RACE_TRACKS,
+  TANK_DEFAULT_SPEED,
   TANK_MAPS,
+  TANK_SPEED_OPTIONS,
+  TEAM_COLORS,
   type GameModeId,
   type RaceHandlingPreset,
   type RaceTrackId,
@@ -17,6 +20,7 @@ import {
   type TankMapId,
 } from '@action24/shared';
 import { socketClient } from '../network/SocketClient';
+import { TankIcon } from './TankIcon';
 
 export interface LobbyScreenProps {
   room: RoomState | null;
@@ -57,6 +61,10 @@ const SOCCER_GOAL_SIZE_OPTIONS: ReadonlyArray<{ value: SoccerGoalSize; label: st
   { value: 'small', label: 'Small' },
 ];
 const RACE_LAP_OPTIONS: readonly number[] = [3, 5];
+const TANK_SPEED_PILL_OPTIONS = TANK_SPEED_OPTIONS.map((v) => ({
+  value: v,
+  label: `${v.toFixed(v % 1 === 0 ? 1 : (v * 4) % 2 === 0 ? 1 : 2)}x`,
+}));
 
 function getInitialName(): string {
   try {
@@ -284,14 +292,12 @@ function ColorSwatchPicker({
   selectedColor,
   takenColors,
   disabled = false,
-  compactGrid = false,
   onSelect,
 }: {
   label: string;
   selectedColor: string;
   takenColors?: ReadonlySet<string>;
   disabled?: boolean;
-  compactGrid?: boolean;
   onSelect: (hex: string) => void;
 }): JSX.Element {
   return (
@@ -300,18 +306,13 @@ function ColorSwatchPicker({
       <div
         role="radiogroup"
         aria-label={label}
-        className={
-          compactGrid
-            ? 'grid w-fit grid-cols-5 gap-2'
-            : 'flex flex-wrap items-center gap-2'
-        }
+        className="grid grid-cols-5 gap-2"
       >
         {PLAYER_COLORS.map((hex) => {
           const isSelected = hex === selectedColor;
           const isTaken = Boolean(takenColors?.has(hex));
           const isDisabled = disabled || isTaken;
           const colorName = PLAYER_COLOR_NAMES[hex] ?? hex;
-          const useDarkCheck = hex === '#EAB308' || hex === '#94A3B8';
 
           return (
             <button
@@ -327,32 +328,39 @@ function ColorSwatchPicker({
                   onSelect(hex);
                 }
               }}
-              style={{ backgroundColor: hex }}
-              className={`relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-black/25 transition-[transform,opacity] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5F5F4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#22201D] ${
+              className={`group relative flex items-center justify-center rounded-[10px] border px-1.5 py-1.5 transition-[transform,background-color,border-color,opacity] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5F5F4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#22201D] ${
                 isSelected
-                  ? 'ring-2 ring-[#F5F5F4] ring-offset-2 ring-offset-[#22201D]'
-                  : ''
+                  ? 'border-[#F5F5F4] bg-[#2C2925] ring-1 ring-[#F5F5F4]'
+                  : 'border-[#3A3631] bg-[#181715]'
               } ${
                 isTaken
-                  ? 'cursor-not-allowed opacity-30'
+                  ? 'cursor-not-allowed opacity-25'
                   : disabled
                     ? 'cursor-not-allowed opacity-50'
-                    : 'cursor-pointer hover:scale-105 active:scale-[0.95]'
+                    : 'cursor-pointer hover:border-[#575049] hover:bg-[#22201D] active:scale-[0.96]'
               }`}
             >
+              <TankIcon
+                color={hex}
+                className="h-6 w-9 transition-transform duration-150 -rotate-6 group-hover:rotate-0"
+              />
               {isSelected && (
-                <svg
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke={useDarkCheck ? '#181715' : '#F5F5F4'}
-                  strokeWidth={2.4}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
+                <span
                   aria-hidden="true"
-                  className="h-3.5 w-3.5"
+                  className="absolute right-1 top-1 flex h-3 w-3 items-center justify-center rounded-full bg-[#F5F5F4] text-[#181715]"
                 >
-                  <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-                </svg>
+                  <svg
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2.2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-2 w-2"
+                  >
+                    <path d="M2.5 6.5 4.8 8.8 9.5 3.5" />
+                  </svg>
+                </span>
               )}
             </button>
           );
@@ -417,7 +425,14 @@ export function LobbyScreen({
     const canJoin = connected && cleanJoinCode.length === 4;
 
     return (
-      <div className="lobby-asphalt-bg flex h-full w-full flex-col overflow-y-auto px-4 py-4 sm:px-6 sm:py-6">
+      <div
+        className="lobby-asphalt-bg flex h-full w-full flex-col overflow-y-auto px-4 py-4 sm:px-6 sm:py-6 [@media(max-height:500px)]:py-2"
+        style={{
+          paddingLeft: 'max(1rem, env(safe-area-inset-left))',
+          paddingRight: 'max(1rem, env(safe-area-inset-right))',
+          paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
+        }}
+      >
         <header className="mx-auto flex w-full max-w-md items-center justify-between">
           <ConnectionStatus connected={connected} />
           <button
@@ -430,9 +445,9 @@ export function LobbyScreen({
           </button>
         </header>
 
-        <main className="mx-auto my-auto flex w-full max-w-md flex-col gap-5 py-6">
-          <div className="flex flex-col items-center gap-3 text-center">
-            <ActionEmblem className="h-20 w-20" />
+        <main className="mx-auto my-auto flex w-full max-w-md flex-col gap-5 py-6 [@media(max-height:500px)]:gap-3 [@media(max-height:500px)]:py-3">
+          <div className="flex flex-col items-center gap-3 text-center [@media(max-height:500px)]:gap-1.5">
+            <ActionEmblem className="h-20 w-20 [@media(max-height:500px)]:h-14 [@media(max-height:500px)]:w-14" />
             <h1 className="text-3xl font-black tracking-tight text-[#F5F5F4] sm:text-4xl">
               Action <span className="text-[#D97706] tabular-nums">2-4</span>
             </h1>
@@ -554,8 +569,15 @@ export function LobbyScreen({
   };
 
   return (
-    <div className="lobby-asphalt-bg h-full w-full overflow-y-auto px-4 py-3 sm:px-6 sm:py-5">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
+    <div
+      className="lobby-asphalt-bg h-full w-full overflow-y-auto px-4 py-3 sm:px-6 sm:py-5 [@media(max-height:500px)]:py-2"
+      style={{
+        paddingLeft: 'max(1rem, env(safe-area-inset-left))',
+        paddingRight: 'max(1rem, env(safe-area-inset-right))',
+        paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom))',
+      }}
+    >
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 [@media(max-height:500px)]:gap-2.5">
         {/* Top Bar */}
         <header className="relative flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -681,6 +703,10 @@ export function LobbyScreen({
                   const isPlayerHost = player.id === room.hostId;
                   const isLocal = player.id === localPlayerId;
                   const isReady = player.ready || isPlayerHost || Boolean(player.isBot);
+                  const displayColor =
+                    room.mode === 'tank' && settings.tankTeamMode
+                      ? (TEAM_COLORS[player.team] ?? TEAM_COLORS[0])
+                      : player.color;
 
                   return (
                     <div
@@ -688,10 +714,14 @@ export function LobbyScreen({
                       className="flex items-center justify-between gap-2 py-2.5"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          className="h-3 w-3 shrink-0 rounded-full"
-                          style={{ backgroundColor: color }}
-                        />
+                        {room.mode === 'tank' ? (
+                          <TankIcon color={displayColor} className="h-5 w-7 shrink-0" />
+                        ) : (
+                          <span
+                            className="h-3 w-3 shrink-0 rounded-full"
+                            style={{ backgroundColor: color }}
+                          />
+                        )}
                         <span className="truncate text-sm font-semibold text-[#F5F5F4]">
                           {player.name}
                         </span>
@@ -751,7 +781,6 @@ export function LobbyScreen({
                       )
                     }
                     disabled={!connected}
-                    compactGrid={true}
                     onSelect={(hex) => {
                       handleColorSave(hex);
                       socketClient.selectColor(hex);
@@ -848,6 +877,16 @@ export function LobbyScreen({
                     selectedValue={settings.tankReloadMs}
                     isHost={isHost}
                     onSelect={(tankReloadMs) => socketClient.updateSettings({ tankReloadMs })}
+                  />
+                </div>
+
+                <div className="pt-3">
+                  <SettingPillGroup
+                    label="Speed (Tanks & Bullets)"
+                    options={TANK_SPEED_PILL_OPTIONS}
+                    selectedValue={settings.tankSpeed ?? TANK_DEFAULT_SPEED}
+                    isHost={isHost}
+                    onSelect={(tankSpeed) => socketClient.updateSettings({ tankSpeed })}
                   />
                 </div>
               </div>

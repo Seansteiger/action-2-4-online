@@ -47,6 +47,7 @@ export interface MobileControlsProps {
   forceShow?: boolean;
   isCustomizing?: boolean;
   previewMode?: boolean;
+  paused?: boolean;
   onCloseCustomize?: () => void;
 }
 
@@ -499,8 +500,10 @@ export function MobileControls({
   forceShow = false,
   isCustomizing = false,
   previewMode = false,
+  paused = false,
   onCloseCustomize,
 }: MobileControlsProps): JSX.Element | null {
+  const safeAreaContainerRef = useRef<HTMLDivElement | null>(null);
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(detectTouchDevice);
   const [layout, setLayout] = useState<MobileControlLayout>(loadControlLayout);
   const [activeGroup, setActiveGroup] = useState<ControlGroupId>('rotate');
@@ -596,7 +599,7 @@ export function MobileControls({
 
   useEffect(() => {
     clearAllInputs();
-  }, [mode, customizing, clearAllInputs]);
+  }, [mode, customizing, paused, clearAllInputs]);
 
   useEffect(() => {
     const handleWindowBlur = () => {
@@ -649,7 +652,7 @@ export function MobileControls({
   }, [customizing]);
 
   const handleRotatePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (customizing) return;
+    if (customizing || paused) return;
     e.preventDefault();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -709,7 +712,7 @@ export function MobileControls({
   }, [customizing]);
 
   const handleDrivePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (customizing) return;
+    if (customizing || paused) return;
     e.preventDefault();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -786,7 +789,7 @@ export function MobileControls({
   }, [customizing, syncRaceInputs]);
 
   const handleRacePadPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (customizing) return;
+    if (customizing || paused) return;
     e.preventDefault();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -821,31 +824,31 @@ export function MobileControls({
   // --- Action Button Callbacks ---
   const handleFireChange = useCallback(
     (active: boolean) => {
-      if (customizing) return;
+      if (customizing || paused) return;
       setTankFire(active);
       inputManager.setVirtualAction(active);
     },
-    [customizing]
+    [customizing, paused]
   );
 
   const handleRaceBoostChange = useCallback(
     (active: boolean) => {
-      if (customizing) return;
+      if (customizing || paused) return;
       raceStateRef.current.boost = active;
       setRaceBoost(active);
       syncRaceInputs();
     },
-    [customizing, syncRaceInputs]
+    [customizing, paused, syncRaceInputs]
   );
 
   const handleRaceBrakeChange = useCallback(
     (active: boolean) => {
-      if (customizing) return;
+      if (customizing || paused) return;
       raceStateRef.current.brake = active;
       setRaceBrake(active);
       syncRaceInputs();
     },
-    [customizing, syncRaceInputs]
+    [customizing, paused, syncRaceInputs]
   );
 
   // --- Customization Drag-to-Move ---
@@ -885,8 +888,9 @@ export function MobileControls({
     const drag = dragRef.current;
     if (!customizing || !drag || drag.pointerId !== e.pointerId) return;
     e.preventDefault();
-    const vw = Math.max(1, window.innerWidth);
-    const vh = Math.max(1, window.innerHeight);
+    const bounds = safeAreaContainerRef.current?.getBoundingClientRect();
+    const vw = Math.max(1, bounds?.width ?? window.innerWidth);
+    const vh = Math.max(1, bounds?.height ?? window.innerHeight);
     const dxPct = ((e.clientX - drag.startClientX) / vw) * 100;
     const dyPct = ((e.clientY - drag.startClientY) / vh) * 100;
     const nextPos: ControlPosition = {
@@ -944,7 +948,7 @@ export function MobileControls({
   const ringDashOffset = ringCircumference * (1 - clampedReload);
 
   const rotateClusterStyle: CSSProperties = {
-    position: 'fixed',
+    position: 'absolute',
     left: `${layout.rotatePos.xPct}%`,
     top: `${layout.rotatePos.yPct}%`,
     transform: `translate(-50%, -50%) scale(${layout.rotateScale})`,
@@ -952,7 +956,7 @@ export function MobileControls({
   };
 
   const driveClusterStyle: CSSProperties = {
-    position: 'fixed',
+    position: 'absolute',
     left: `${layout.drivePos.xPct}%`,
     top: `${layout.drivePos.yPct}%`,
     transform: `translate(-50%, -50%) scale(${layout.driveScale})`,
@@ -960,7 +964,7 @@ export function MobileControls({
   };
 
   const shootClusterStyle: CSSProperties = {
-    position: 'fixed',
+    position: 'absolute',
     left: `${layout.shootPos.xPct}%`,
     top: `${layout.shootPos.yPct}%`,
     transform: `translate(-50%, -50%) scale(${layout.shootScale})`,
@@ -1026,7 +1030,14 @@ export function MobileControls({
 
   return (
     <div
-      className={`fixed inset-0 touch-none select-none ${
+      ref={safeAreaContainerRef}
+      style={{
+        top: 'env(safe-area-inset-top, 0px)',
+        right: 'env(safe-area-inset-right, 0px)',
+        bottom: 'env(safe-area-inset-bottom, 0px)',
+        left: 'env(safe-area-inset-left, 0px)',
+      }}
+      className={`fixed touch-none select-none ${
         previewMode ? 'z-50 pointer-events-auto' : isCustomizing ? 'z-[45] pointer-events-none' : 'z-30 pointer-events-none'
       }`}
       onContextMenu={(e) => e.preventDefault()}
@@ -1053,7 +1064,8 @@ export function MobileControls({
       {customizing && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="pointer-events-auto touch-auto select-none fixed top-2 sm:top-3 left-1/2 -translate-x-1/2 w-[min(95vw,470px)] max-h-[44dvh] overflow-y-auto rounded-[18px] border border-stone-500/35 bg-[#181614]/94 p-2 text-stone-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_10px_28px_rgba(0,0,0,0.5)] backdrop-blur-md"
+          style={{ top: 'max(0.5rem, env(safe-area-inset-top))' }}
+          className="pointer-events-auto touch-auto select-none fixed left-1/2 -translate-x-1/2 w-[min(95vw,470px)] max-h-[44dvh] overflow-y-auto rounded-[18px] border border-stone-500/35 bg-[#181614]/94 p-2 text-stone-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_10px_28px_rgba(0,0,0,0.5)] backdrop-blur-md"
         >
           {/* Row 1: Title + Actions */}
           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/10">
@@ -1354,7 +1366,7 @@ export function MobileControls({
               ariaLabel="Fire Cannon"
               pressed={tankFire}
               onPressChange={handleFireChange}
-              disabled={customizing}
+              disabled={customizing || paused}
               accentColor={playerColor}
               styleTokens={tokens}
               variant="shoot"
@@ -1503,7 +1515,7 @@ export function MobileControls({
               ariaLabel="Boost"
               pressed={raceBoost}
               onPressChange={handleRaceBoostChange}
-              disabled={customizing}
+              disabled={customizing || paused}
               accentColor="#F59E0B"
               styleTokens={tokens}
               variant="shoot"
@@ -1523,7 +1535,7 @@ export function MobileControls({
               ariaLabel="Brake"
               pressed={raceBrake}
               onPressChange={handleRaceBrakeChange}
-              disabled={customizing}
+              disabled={customizing || paused}
               accentColor="#F87171"
               styleTokens={tokens}
               variant="pad"

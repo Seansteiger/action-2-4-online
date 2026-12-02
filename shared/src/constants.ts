@@ -45,6 +45,10 @@ export type TankMapId =
   | 'edgy';
 
 export type TankReloadMs = 2000 | 4000 | 5000;
+export const TANK_SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+export type TankSpeedMultiplier = (typeof TANK_SPEED_OPTIONS)[number];
+export const TANK_REFERENCE_SPEED = 1.5;
+export const TANK_DEFAULT_SPEED: TankSpeedMultiplier = 1.5;
 export type SoccerGoalSize = 'big' | 'small';
 export type RaceTrackId = 'speedway' | 'canyon_hairpin' | 'technical_gp' | 'serpent_circuit';
 export type RaceHandlingPreset = 'formula' | 'balanced' | 'rally';
@@ -59,6 +63,7 @@ export interface RoomSettings {
   tankTeamMode: boolean;
   tankWinScore: number;
   tankReloadMs: TankReloadMs;
+  tankSpeed: TankSpeedMultiplier;
   soccerWinScore: number;
   soccerGoalSize: SoccerGoalSize;
   raceTrack: RaceTrackId;
@@ -71,6 +76,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   tankTeamMode: false,
   tankWinScore: 7,
   tankReloadMs: 4000,
+  tankSpeed: TANK_DEFAULT_SPEED,
   soccerWinScore: 7,
   soccerGoalSize: 'big',
   raceTrack: 'speedway',
@@ -79,9 +85,9 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
 };
 
 export const TANK_CONFIG = {
-  radius: 15,
-  hullWidth: 34,
-  hullHeight: 24,
+  radius: 18.5,
+  hullWidth: 42,
+  hullHeight: 30,
   forwardSpeed: 3.45,
   reverseSpeed: 2.3,
   turnRateRadPerSec: 3.6,
@@ -92,7 +98,7 @@ export const TANK_CONFIG = {
   stopSpeedThreshold: 0.03,
   inputDeadzone: 0.1,
   bulletSpeed: 540, // px/sec
-  bulletRadius: 4.5,
+  bulletRadius: 5.5,
   maxBounces: 1,
   bulletMaxAgeMs: 5200,
   reloadDurationMs: 4000,
@@ -101,12 +107,27 @@ export const TANK_CONFIG = {
   selfKnockbackSpeed: 7.0,
 } as const;
 
+export function getTankSpeedScale(speedMultiplier: number = TANK_DEFAULT_SPEED): number {
+  const safe = Number.isFinite(speedMultiplier) ? speedMultiplier : TANK_DEFAULT_SPEED;
+  const clamped = Math.max(0.5, Math.min(2.5, safe));
+  return clamped / TANK_REFERENCE_SPEED;
+}
+
+export function getTankTurnRate(speedMultiplier: number = TANK_DEFAULT_SPEED): number {
+  return TANK_CONFIG.turnRateRadPerSec * getTankSpeedScale(speedMultiplier);
+}
+
+export function getTankBulletSpeed(speedMultiplier: number = TANK_DEFAULT_SPEED): number {
+  return TANK_CONFIG.bulletSpeed * getTankSpeedScale(speedMultiplier);
+}
+
 export function stepTankDriveVelocity(
   curVx: number,
   curVy: number,
   angle: number,
   throttle: number,
-  dtSec: number
+  dtSec: number,
+  speedMultiplier: number = TANK_DEFAULT_SPEED
 ): { vx: number; vy: number } {
   const frameSteps = Math.max(0.01, dtSec * PHYSICS_TICK_HZ);
   const deadzone = TANK_CONFIG.inputDeadzone;
@@ -122,8 +143,11 @@ export function stepTankDriveVelocity(
     return { vx: nextVx, vy: nextVy };
   }
 
+  const speedScale = getTankSpeedScale(speedMultiplier);
   const spd =
-    throttle > 0 ? throttle * TANK_CONFIG.forwardSpeed : throttle * TANK_CONFIG.reverseSpeed;
+    throttle > 0
+      ? throttle * TANK_CONFIG.forwardSpeed * speedScale
+      : throttle * TANK_CONFIG.reverseSpeed * speedScale;
   const targetVx = Math.cos(angle) * spd;
   const targetVy = Math.sin(angle) * spd;
 

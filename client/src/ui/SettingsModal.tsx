@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { isFullscreenSupported, toggleFullscreen, useIsFullscreen } from '../utils/displayMode';
 
 export interface SettingsModalProps {
   open: boolean;
@@ -21,6 +22,9 @@ export function SettingsModal({
   onOpenCustomizeControls,
   showControlsOption = true,
 }: SettingsModalProps): JSX.Element | null {
+  const fullscreenActive = useIsFullscreen();
+  const canFullscreen = isFullscreenSupported();
+
   useEffect(() => {
     if (!open) {
       return;
@@ -112,6 +116,40 @@ export function SettingsModal({
               {!muted ? 'On' : 'Off'}
             </button>
           </div>
+
+          {canFullscreen && (
+            <div className="flex items-center justify-between gap-3 py-4">
+              <div className="flex items-center gap-2.5 text-sm font-semibold text-[#F5F5F4]">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className={`h-4 w-4 ${fullscreenActive ? 'text-[#D97706]' : 'text-[#A8A29E]'}`}
+                >
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+                </svg>
+                <span>Fullscreen</span>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={fullscreenActive}
+                onClick={() => void toggleFullscreen()}
+                className={`min-w-[68px] rounded-[12px] px-3.5 py-1.5 text-xs font-bold transition-[transform,background-color] duration-150 active:scale-[0.98] cursor-pointer ${
+                  fullscreenActive
+                    ? 'bg-[#D97706] text-[#181715] hover:bg-[#B45309]'
+                    : 'bg-[#2C2925] text-[#A8A29E] hover:bg-[#3A3631] hover:text-[#F5F5F4]'
+                }`}
+              >
+                {fullscreenActive ? 'On' : 'Off'}
+              </button>
+            </div>
+          )}
 
           {showControlsOption && (
             <div className="flex flex-col gap-3 pt-4">

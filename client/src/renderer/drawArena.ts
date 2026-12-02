@@ -28,6 +28,14 @@ export interface SoccerAimPreview {
   power: number;
 }
 
+export interface VictoryDanceVisual {
+  winnerId: string;
+  scale: number;      // e.g. 1.0..1.11 subtle joyful bounce
+  crownAlpha: number; // 0..1 smooth fade-in
+  crownBobY: number;  // vertical bob in px
+  treadSpin: number;  // extra tread scroll speed during dance
+}
+
 interface Particle {
   x: number;
   y: number;
@@ -43,13 +51,14 @@ interface Particle {
   shape: 'circle' | 'rect' | 'ring' | 'star';
   angle: number;
   spin: number;
+  aspect?: number;
 }
 
-const CONFETTI_COLORS = ['#DC2626', '#EAB308', '#2563EB', '#16A34A', '#FFFFFF', '#F97316'];
+const CONFETTI_COLORS = ['#DC2626', '#EAB308', '#2563EB', '#16A34A', '#F8FAFC', '#EA580C'];
 
 export class ParticleSystem {
   private particles: Particle[] = [];
-  private readonly maxParticles = 450;
+  private readonly maxParticles = 520;
 
   public clear(): void {
     this.particles.length = 0;
@@ -68,7 +77,7 @@ export class ParticleSystem {
           this.spawnGoalConfetti(x, y);
           break;
         case 'win':
-          this.spawnWinConfetti();
+          // Victory confetti is orchestrated by GameCanvas on gameover transition
           break;
         case 'boost':
           this.spawnBoostSparks(x, y);
@@ -152,7 +161,8 @@ export class ParticleSystem {
       } else if (p.shape === 'rect') {
         ctx.rotate(p.angle);
         ctx.fillStyle = p.color;
-        ctx.fillRect(-p.size * 0.65, -p.size * 0.35, p.size * 1.3, p.size * 0.7);
+        const h = p.size * (p.aspect ?? 0.54);
+        ctx.fillRect(-p.size * 0.65, -h * 0.5, p.size * 1.3, h);
       } else if (p.shape === 'star') {
         ctx.rotate(p.angle);
         ctx.fillStyle = p.color;
@@ -363,29 +373,160 @@ export class ParticleSystem {
     }
   }
 
-  private spawnWinConfetti(): void {
-    const emitters = [ARENA_WIDTH * 0.25, ARENA_WIDTH * 0.5, ARENA_WIDTH * 0.75];
-    for (const ex of emitters) {
-      for (let i = 0; i < 24; i++) {
-        const a = -Math.PI / 2 + (Math.random() - 0.5) * 1.4;
-        const speed = 180 + Math.random() * 280;
+  public spawnWinConfetti(focusX?: number, focusY?: number, accentColor?: string): void {
+    const palette = accentColor
+      ? [...CONFETTI_COLORS, accentColor, accentColor]
+      : CONFETTI_COLORS;
+
+    // 1. Wide canopy shower across the top of the arena (50 pieces)
+    for (let i = 0; i < 50; i++) {
+      const startX = ARENA_WIDTH * (0.06 + Math.random() * 0.88);
+      const startY = -10 + Math.random() * (ARENA_HEIGHT * 0.14);
+      this.push({
+        x: startX,
+        y: startY,
+        vx: (Math.random() - 0.5) * 95,
+        vy: 55 + Math.random() * 115,
+        size: 5 + Math.random() * 4.5,
+        color: palette[i % palette.length],
+        alpha: 0.96,
+        life: 0,
+        maxLife: 1.85 + Math.random() * 1.05,
+        drag: 0.975,
+        gravity: 115 + Math.random() * 35,
+        shape: 'rect',
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 11,
+        aspect: 0.38 + Math.random() * 0.45,
+      });
+    }
+
+    // 2. Localized celebratory burst around the winning focus if provided (28 pieces)
+    if (focusX !== undefined && focusY !== undefined) {
+      for (let i = 0; i < 28; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const speed = 80 + Math.random() * 165;
         this.push({
-          x: ex,
-          y: ARENA_HEIGHT * 0.35,
+          x: focusX + (Math.random() - 0.5) * 18,
+          y: focusY + (Math.random() - 0.5) * 18,
           vx: Math.cos(a) * speed,
-          vy: Math.sin(a) * speed,
-          size: 6 + Math.random() * 5,
-          color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
-          alpha: 1,
+          vy: Math.sin(a) * speed - 48,
+          size: 5 + Math.random() * 4,
+          color: palette[i % palette.length],
+          alpha: 0.98,
           life: 0,
-          maxLife: 1.0 + Math.random() * 0.6,
-          drag: 0.97,
-          gravity: 220,
+          maxLife: 1.35 + Math.random() * 0.75,
+          drag: 0.96,
+          gravity: 145,
           shape: 'rect',
           angle: Math.random() * Math.PI * 2,
-          spin: (Math.random() - 0.5) * 16,
+          spin: (Math.random() - 0.5) * 14,
+          aspect: 0.36 + Math.random() * 0.48,
         });
       }
+    }
+  }
+
+  public spawnMuzzleConfettiPop(
+    x: number,
+    y: number,
+    angle: number,
+    accentColor?: string
+  ): void {
+    const palette = accentColor
+      ? [...CONFETTI_COLORS, accentColor, accentColor]
+      : CONFETTI_COLORS;
+
+    // 1 subtle expanding ring
+    this.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 15,
+      color: accentColor ?? '#FEF08A',
+      alpha: 0.72,
+      life: 0,
+      maxLife: 0.34,
+      drag: 1,
+      gravity: 0,
+      shape: 'ring',
+      angle: 0,
+      spin: 0,
+    });
+
+    // 5 soft white puff circles
+    for (let i = 0; i < 5; i++) {
+      const a = angle + (Math.random() - 0.5) * 0.55;
+      const speed = 48 + Math.random() * 72;
+      this.push({
+        x,
+        y,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        size: 3.5 + Math.random() * 3.5,
+        color: '#F8FAFC',
+        alpha: 0.65,
+        life: 0,
+        maxLife: 0.32 + Math.random() * 0.14,
+        drag: 0.91,
+        gravity: -12,
+        shape: 'circle',
+        angle: 0,
+        spin: 0,
+      });
+    }
+
+    // 20 colorful paper confetti pieces firing in a cone around angle
+    for (let i = 0; i < 20; i++) {
+      const a = angle + (Math.random() - 0.5) * 0.72;
+      const speed = 130 + Math.random() * 190;
+      this.push({
+        x,
+        y,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed - 22,
+        size: 4.5 + Math.random() * 3.5,
+        color: palette[i % palette.length],
+        alpha: 0.98,
+        life: 0,
+        maxLife: 1.1 + Math.random() * 0.65,
+        drag: 0.95,
+        gravity: 140,
+        shape: 'rect',
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 15,
+        aspect: 0.38 + Math.random() * 0.44,
+      });
+    }
+  }
+
+  public spawnAmbientConfetti(
+    centerX: number,
+    centerY: number,
+    spreadX: number,
+    spreadY: number
+  ): void {
+    for (let i = 0; i < 8; i++) {
+      const px = centerX + (Math.random() - 0.5) * spreadX;
+      const py = centerY - spreadY * 0.48 + Math.random() * (spreadY * 0.25);
+      this.push({
+        x: px,
+        y: py,
+        vx: (Math.random() - 0.5) * 38,
+        vy: 34 + Math.random() * 52,
+        size: 4.5 + Math.random() * 3.5,
+        color: CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)],
+        alpha: 0.88,
+        life: 0,
+        maxLife: 1.7 + Math.random() * 0.85,
+        drag: 0.985,
+        gravity: 54,
+        shape: 'rect',
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 8,
+        aspect: 0.38 + Math.random() * 0.46,
+      });
     }
   }
 
@@ -859,24 +1000,71 @@ function drawBeveledWall(
   ctx.restore();
 }
 
+function drawVictoryCrown(
+  ctx: CanvasRenderingContext2D,
+  centerY: number,
+  alpha: number
+): void {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(0, centerY);
+
+  // Clean geometric 3-peak matte gold crown
+  ctx.beginPath();
+  ctx.moveTo(-9, 5);
+  ctx.lineTo(-9.5, -4);
+  ctx.lineTo(-4.5, -0.5);
+  ctx.lineTo(0, -7.5);
+  ctx.lineTo(4.5, -0.5);
+  ctx.lineTo(9.5, -4);
+  ctx.lineTo(9, 5);
+  ctx.closePath();
+
+  ctx.fillStyle = '#EAB308';
+  ctx.fill();
+  ctx.strokeStyle = '#713F12';
+  ctx.lineWidth = 1.5;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Subtle matte highlight along base rim and center facet
+  ctx.strokeStyle = '#FEF08A';
+  ctx.lineWidth = 1.1;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-6.5, 2.8);
+  ctx.lineTo(6.5, 2.8);
+  ctx.moveTo(-2.2, -1.5);
+  ctx.lineTo(0, -5.4);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
 function drawTank(
   ctx: CanvasRenderingContext2D,
   tank: EntityState,
   player: PlayerInfo | undefined,
   isLocal: boolean,
-  dtSec: number
+  dtSec: number,
+  victoryDance?: VictoryDanceVisual
 ): void {
   if (tank.hp === 0) return;
 
+  const isVictoryWinner = Boolean(
+    victoryDance && (tank.id === victoryDance.winnerId || tank.ownerId === victoryDance.winnerId)
+  );
   const r = tank.radius ?? TANK_CONFIG.radius;
   const hullW = tank.width ?? TANK_CONFIG.hullWidth;
   const hullH = tank.height ?? TANK_CONFIG.hullHeight;
   const color = tank.color ?? player?.color ?? '#DC2626';
   const speed = Math.hypot(tank.vx, tank.vy);
 
-  // Track caterpillar tread scrolling proportional to speed
+  // Track caterpillar tread scrolling proportional to speed (plus victory dance churn)
   const prevTread = tankTreadOffsets.get(tank.id) ?? 0;
-  const nextTread = (prevTread + speed * dtSec * 36) % 7;
+  const extraTread = isVictoryWinner && victoryDance ? victoryDance.treadSpin * dtSec * 36 : 0;
+  const nextTread = (prevTread + speed * dtSec * 36 + extraTread) % 7;
   tankTreadOffsets.set(tank.id, nextTread);
 
   // Track barrel recoil decay (140ms)
@@ -905,6 +1093,9 @@ function drawTank(
   ctx.translate(tank.x, tank.y);
 
   ctx.save();
+  if (isVictoryWinner && victoryDance && victoryDance.scale !== 1) {
+    ctx.scale(victoryDance.scale, victoryDance.scale);
+  }
   ctx.rotate(tank.angle);
 
   // 1. Ground contact shadow
@@ -1074,10 +1265,15 @@ function drawTank(
     ctx.restore();
   }
 
+  if (isVictoryWinner && victoryDance && victoryDance.crownAlpha > 0.01) {
+    drawVictoryCrown(ctx, -(r + 16) + victoryDance.crownBobY, victoryDance.crownAlpha);
+  }
+
   ctx.restore();
 
   if (player?.name) {
-    drawNameTag(ctx, player.name, tank.x, tank.y - r - 15, isLocal, color);
+    const crownLift = isVictoryWinner && victoryDance ? victoryDance.crownAlpha * 20 : 0;
+    drawNameTag(ctx, player.name, tank.x, tank.y - r - 15 - crownLift, isLocal, color);
   }
 }
 
@@ -1717,12 +1913,16 @@ export function drawArena(
   dtSec: number,
   localSoccerAim?: SoccerAimPreview | null,
   skidMarks?: SkidMarkSystem,
-  goalFlashIntensity = 0
+  goalFlashIntensity = 0,
+  victoryDance?: VictoryDanceVisual
 ): void {
   const nowMs = performance.now();
   const atlas = getAtlas(ctx);
 
   ctx.save();
+
+  // 0. Seamless world-space perimeter bleed filling full-viewport edges
+  atlas.drawBackdropBleed(ctx, snapshot.mode, ctx.canvas.width, ctx.canvas.height);
 
   // 1. Cached textured floor from TextureAtlas
   const soccerGoalSize: SoccerGoalSize = snapshot.soccerGoalSize ?? 'big';
@@ -1796,7 +1996,7 @@ export function drawArena(
     const local = isLocalEntity(actor, localPlayerId);
 
     if (actor.kind === 'tank') {
-      drawTank(ctx, actor, player, local, dtSec);
+      drawTank(ctx, actor, player, local, dtSec, victoryDance);
     } else if (actor.kind === 'soccer_player') {
       drawSoccerPlayer(ctx, actor, player, local, localSoccerAim);
     } else if (actor.kind === 'car') {

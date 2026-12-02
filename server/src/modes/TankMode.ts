@@ -4,9 +4,13 @@ import {
   ARENA_WIDTH,
   buildTaperedCapsuleVertices,
   DEFAULT_ROOM_SETTINGS,
+  getTankBulletSpeed,
+  getTankSpeedScale,
+  getTankTurnRate,
   polygonCentroid,
   stepTankDriveVelocity,
   TANK_CONFIG,
+  TANK_DEFAULT_SPEED,
   TANK_MAPS,
   TEAM_COLORS,
   type EntityState,
@@ -14,6 +18,7 @@ import {
   type GameSnapshot,
   type PlayerInfo,
   type PlayerInput,
+  type PlayerMatchStats,
   type RoomPhase,
   type RoomSettings,
   type TankMapDef,
@@ -73,6 +78,10 @@ interface TankState {
   knockbackVy: number;
   knockbackSpinRemaining: number;
   score: number;
+  shotsFired: number;
+  hits: number;
+  kills: number;
+  bankKills: number;
   lastProcessedSeq: number;
   input: PlayerInput;
 }
@@ -254,6 +263,7 @@ export class TankMode implements IGameMode {
   private teamMode = false;
   private winScore: number = TANK_CONFIG.defaultWinScore;
   private reloadDurationMs: number = TANK_CONFIG.reloadDurationMs;
+  private speedMultiplier: number = TANK_DEFAULT_SPEED;
   private teamScores: [number, number] = [0, 0];
   private roundBanner: string | undefined;
   private roundPauseTimerMs = 0;
@@ -276,6 +286,9 @@ export class TankMode implements IGameMode {
     this.teamMode = Boolean(resolved.tankTeamMode);
     this.winScore = Math.max(1, resolved.tankWinScore ?? TANK_CONFIG.defaultWinScore);
     this.reloadDurationMs = Math.max(250, resolved.tankReloadMs ?? TANK_CONFIG.reloadDurationMs);
+    this.speedMultiplier = Number.isFinite(resolved.tankSpeed)
+      ? resolved.tankSpeed
+      : TANK_DEFAULT_SPEED;
 
     this.engine = Matter.Engine.create();
     this.engine.gravity.x = 0;
@@ -471,6 +484,10 @@ export class TankMode implements IGameMode {
         knockbackVy: 0,
         knockbackSpinRemaining: 0,
         score: 0,
+        shotsFired: 0,
+        hits: 0,
+        kills: 0,
+        bankKills: 0,
         lastProcessedSeq: 0,
         input: { seq: 0, moveX: 0, moveY: 0, action: false },
       });
@@ -639,7 +656,11 @@ export class TankMode implements IGameMode {
 
   private spawnBullet(tank: TankState): void {
     const radius = TANK_CONFIG.bulletRadius;
-    const speed = TANK_CONFIG.bulletSpeed;
+    const speed = getTankBulletSpeed(this.speedMultiplier);
+    const scale = getTankSpeedScale(this.speedMultiplier);
+    const maxAgeMs = Math.round(
+      Math.min(9500, Math.max(3600, TANK_CONFIG.bulletMaxAgeMs / scale))
+    );
     const offset = TANK_CONFIG.radius + radius + 4;
 
     const cosA = Math.cos(tank.angle);
@@ -656,6 +677,7 @@ export class TankMode implements IGameMode {
     }
 
     this.bulletSeq += 1;
+    tank.shotsFired += 1;
     this.bullets.push({
       id: `bullet_${this.bulletSeq}`,
       ownerId: tank.player.id,
@@ -669,7 +691,7 @@ export class TankMode implements IGameMode {
       bounces: 0,
       maxBounces: TANK_CONFIG.maxBounces,
       ageMs: 0,
-      maxAgeMs: TANK_CONFIG.bulletMaxAgeMs,
+      maxAgeMs,
       trail: [{ x: bx, y: by }],
     });
 
@@ -682,21 +704,25 @@ export class TankMode implements IGameMode {
   }
 
   /**
-   * 4-substep swept circle solver against AABB borders, circles, capsules, and irregular rock polygons.
+   * Swept circle solver against AABB borders, circles, capsules, and irregular rock polygons.
    */
   private stepBullets(dtMs: number): void {
     if (this.bullets.length === 0) return;
 
+    const substeps = Math.max(
+      BULLET_SUBSTEPS,
+      Math.ceil(BULLET_SUBSTEPS * getTankSpeedScale(this.speedMultiplier))
+    );
     const dtSec = dtMs / 1000;
-    const subDtSec = dtSec / BULLET_SUBSTEPS;
-    const subDtMs = dtMs / BULLET_SUBSTEPS;
+    const subDtSec = dtSec / substeps;
+    const subDtMs = dtMs / substeps;
     const tankRadius = TANK_CONFIG.radius;
 
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
       let destroyed = false;
 
-      for (let s = 0; s < BULLET_SUBSTEPS; s++) {
+      for (let s = 0; s < substeps; s++) {
         b.ageMs += subDtMs;
         if (b.ageMs >= b.maxAgeMs) {
           destroyed = true;
@@ -762,6 +788,13 @@ export class TankMode implements IGameMode {
               // Returning self-shot or friendly team shot pushes tank back & rotates slightly instead of killing
               this.applySelfBulletKnockback(tank, b);
             } else {
+              if (ownerTank) {
+                ownerTank.hits += 1;
+                ownerTank.kills += 1;
+                if (b.bounces > 0) {
+                  ownerTank.bankKills += 1;
+                }
+              }
               this.killTank(tank);
             }
             break;
@@ -834,19 +867,18 @@ export class TankMode implements IGameMode {
       // moveY = drive forward (+1) or reverse (-1) along facing angle
       const turn = clampInput(tank.input.moveX);
       const throttle = clampInput(tank.input.moveY);
+      const turnRate = getTankTurnRate(this.speedMultiplier);
 
       if (Math.abs(tank.knockbackSpinRemaining) <= 0.002 && tank.input.desiredAngle !== undefined) {
         const diff = normalizeAngle(tank.input.desiredAngle - tank.angle);
-        const maxStep = TANK_CONFIG.turnRateRadPerSec * dtSec;
+        const maxStep = turnRate * dtSec;
         if (Math.abs(diff) <= maxStep) {
           tank.angle = tank.input.desiredAngle;
         } else {
           tank.angle = normalizeAngle(tank.angle + Math.sign(diff) * maxStep);
         }
       } else if (Math.abs(turn) > TANK_CONFIG.inputDeadzone) {
-        tank.angle = normalizeAngle(
-          tank.angle + turn * TANK_CONFIG.turnRateRadPerSec * dtSec
-        );
+        tank.angle = normalizeAngle(tank.angle + turn * turnRate * dtSec);
       }
 
       // Apply smooth rotational twist from self-bullet impact
@@ -865,7 +897,8 @@ export class TankMode implements IGameMode {
         tank.driveVy,
         tank.angle,
         throttle,
-        dtSec
+        dtSec,
+        this.speedMultiplier
       );
       tank.driveVx = driveVx;
       tank.driveVy = driveVy;
@@ -916,10 +949,17 @@ export class TankMode implements IGameMode {
   getSnapshot(tick: number, phase: RoomPhase, countdownSec: number): GameSnapshot {
     const entities: EntityState[] = [];
     const scores: Record<string, number> = {};
+    const matchStats: Record<string, PlayerMatchStats> = {};
     const now = Date.now();
 
     for (const tank of this.tanks.values()) {
       scores[tank.player.id] = tank.score;
+      matchStats[tank.player.id] = {
+        shotsFired: tank.shotsFired,
+        hits: tank.hits,
+        kills: tank.kills,
+        bankKills: tank.bankKills,
+      };
       const reloadPct =
         this.reloadDurationMs > 0
           ? Math.max(0, Math.min(1, 1 - tank.reloadRemainingMs / this.reloadDurationMs))
@@ -972,12 +1012,14 @@ export class TankMode implements IGameMode {
       timeRemainingSec: 0,
       entities,
       scores,
+      matchStats,
       ...(this.teamMode ? { teamScores: [this.teamScores[0], this.teamScores[1]] } : {}),
       winnerText: this.winnerText,
       roundBanner: this.roundBanner,
       mapId: this.mapDef.id,
       winScore: this.winScore,
       reloadDurationMs: this.reloadDurationMs,
+      tankSpeed: this.speedMultiplier,
       teamMode: this.teamMode,
       events: [...this.lastEvents],
     };

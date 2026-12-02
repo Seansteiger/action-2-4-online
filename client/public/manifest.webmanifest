@@ -1,0 +1,9 @@
+{
+  "name": "Tank Action Multiplayer",
+  "short_name": "Tank Action",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#181715",
+  "theme_color": "#181715"
+}

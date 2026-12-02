@@ -116,6 +116,13 @@ export interface GameEvent {
   ownerId?: string;
 }
 
+export interface PlayerMatchStats {
+  shotsFired: number;
+  hits: number;
+  kills: number;
+  bankKills: number;
+}
+
 export interface GameSnapshot {
   tick: number;
   timestamp: number;
@@ -126,6 +133,7 @@ export interface GameSnapshot {
   timeRemainingSec: number;
   entities: EntityState[];
   scores: Record<string, number>;
+  matchStats?: Record<string, PlayerMatchStats>;
   teamScores?: [number, number];
   winnerText?: string;
   roundBanner?: string;
@@ -133,6 +141,7 @@ export interface GameSnapshot {
   winScore?: number;
   soccerGoalSize?: SoccerGoalSize;
   reloadDurationMs?: number;
+  tankSpeed?: number;
   totalLaps?: number;
   raceHandling?: RaceHandlingPreset;
   teamMode?: boolean;

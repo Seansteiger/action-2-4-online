@@ -6,6 +6,7 @@ import {
   RACE_TRACKS,
   SOCKET_EVENTS,
   TANK_MAPS,
+  TANK_SPEED_OPTIONS,
   type GameModeId,
   type PlayerInfo,
   type PlayerInput,
@@ -15,6 +16,7 @@ import {
   type RoomState,
   type SoccerGoalSize,
   type TankReloadMs,
+  type TankSpeedMultiplier,
 } from '@action24/shared';
 import { GameLoop, type TypedServer } from './GameLoop.js';
 
@@ -278,6 +280,14 @@ export class RoomManager {
       VALID_RELOAD_MS.has(partial.tankReloadMs as TankReloadMs)
     ) {
       next.tankReloadMs = partial.tankReloadMs as TankReloadMs;
+    }
+    if (typeof partial.tankSpeed === 'number' && Number.isFinite(partial.tankSpeed)) {
+      const matchedSpeed = TANK_SPEED_OPTIONS.find(
+        (opt) => Math.abs(opt - (partial.tankSpeed as number)) < 0.001
+      );
+      if (matchedSpeed !== undefined) {
+        next.tankSpeed = matchedSpeed as TankSpeedMultiplier;
+      }
     }
     if (partial.soccerWinScore !== undefined) {
       next.soccerWinScore = clampInt(partial.soccerWinScore, 3, 15, next.soccerWinScore);
