@@ -242,6 +242,18 @@ export class GameServerDO extends DurableObject<Env> {
         }
         break;
       }
+      case SOCKET_EVENTS.NET_PING: {
+        if (typeof payload?.t === 'number' && Number.isFinite(payload.t)) {
+          const client = this.clients.get(socketId);
+          if (client) {
+            this.safeSend(
+              client.ws,
+              JSON.stringify({ e: SOCKET_EVENTS.NET_PONG, d: { t: payload.t } })
+            );
+          }
+        }
+        break;
+      }
       default:
         break;
     }
@@ -256,8 +268,8 @@ export default {
 
     const url = new URL(request.url);
     if (url.pathname === '/ws' || url.pathname === '/health') {
-      const id = env.GAME_SERVER.idFromName('global-v1');
-      const stub = env.GAME_SERVER.get(id);
+      const id = env.GAME_SERVER.idFromName('global-afr-v1');
+      const stub = env.GAME_SERVER.get(id, { locationHint: 'afr' });
       return stub.fetch(request);
     }
 

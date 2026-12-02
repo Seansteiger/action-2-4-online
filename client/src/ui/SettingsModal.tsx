@@ -155,21 +155,26 @@ export function SettingsModal({
             <div className="flex flex-col gap-3 pt-4">
               <div className="flex items-center justify-between gap-3">
                 <span className="text-sm font-semibold text-[#F5F5F4]">
-                  Touch Controls
+                  Controls &amp; Emotes
                 </span>
               </div>
 
-              <button
-                type="button"
-                onClick={onOpenCustomizeControls}
-                className="w-full rounded-[12px] bg-[#D97706] px-4 py-2.5 text-sm font-bold text-[#181715] transition-[transform,background-color] duration-150 hover:bg-[#B45309] active:scale-[0.98] cursor-pointer"
-              >
-                Customize Layout
-              </button>
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  onClick={onOpenCustomizeControls}
+                  className="w-full rounded-[12px] bg-[#D97706] px-4 py-2.5 text-sm font-bold text-[#181715] transition-[transform,background-color] duration-150 hover:bg-[#B45309] active:scale-[0.98] cursor-pointer"
+                >
+                  Customize Controls &amp; Emotes
+                </button>
+                <p className="text-center text-[11px] font-medium text-[#A8A29E]">
+                  Move buttons, resize, or pin quick-tap emotes
+                </p>
+              </div>
 
               <div className="flex items-center justify-between gap-3 pt-1">
                 <span className="text-sm font-medium text-[#A8A29E]">
-                  Always Show on Screen
+                  Always Show Touch Pads
                 </span>
                 <button
                   type="button"

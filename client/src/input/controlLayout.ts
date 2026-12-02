@@ -1,3 +1,6 @@
+import type { TankEmoteId } from '@action24/shared';
+import { VALID_TANK_EMOTES } from './emoteMeta';
+
 export type ControlButtonStyle = 'classic' | 'glass' | 'contrast' | 'minimal';
 
 export interface ControlPosition {
@@ -5,15 +8,22 @@ export interface ControlPosition {
   yPct: number;
 }
 
-export type ControlGroupId = 'rotate' | 'drive' | 'shoot';
+export type QuickEmoteGroupId = `emote_${TankEmoteId}`;
+export type ControlGroupId = 'rotate' | 'drive' | 'shoot' | 'emote' | QuickEmoteGroupId;
 
 export interface MobileControlLayout {
   rotatePos: ControlPosition;
   drivePos: ControlPosition;
   shootPos: ControlPosition;
+  emotePos: ControlPosition;
   rotateScale: number;
   driveScale: number;
   shootScale: number;
+  emoteScale: number;
+  showEmoteMenuButton: boolean;
+  quickEmotes: TankEmoteId[];
+  quickEmotePositions: Record<TankEmoteId, ControlPosition>;
+  quickEmoteScales: Record<TankEmoteId, number>;
   opacity: number;
   style: ControlButtonStyle;
 }
@@ -50,9 +60,25 @@ export const DEFAULT_CONTROL_LAYOUT: MobileControlLayout = {
   rotatePos: { xPct: 16, yPct: 76 },
   drivePos: { xPct: 72, yPct: 77 },
   shootPos: { xPct: 89, yPct: 74 },
+  emotePos: { xPct: 92, yPct: 24 },
   rotateScale: 1.0,
   driveScale: 1.0,
   shootScale: 1.0,
+  emoteScale: 1.0,
+  showEmoteMenuButton: true,
+  quickEmotes: [],
+  quickEmotePositions: {
+    spin: { xPct: 10, yPct: 30 },
+    hop: { xPct: 10, yPct: 45 },
+    wave: { xPct: 90, yPct: 38 },
+    salute: { xPct: 90, yPct: 53 },
+  },
+  quickEmoteScales: {
+    spin: 1.0,
+    hop: 1.0,
+    wave: 1.0,
+    salute: 1.0,
+  },
   opacity: 0.88,
   style: 'classic',
 };
@@ -62,9 +88,25 @@ export const MIRROR_CONTROL_LAYOUT: MobileControlLayout = {
   rotatePos: { xPct: 84, yPct: 76 },
   drivePos: { xPct: 28, yPct: 77 },
   shootPos: { xPct: 11, yPct: 74 },
+  emotePos: { xPct: 8, yPct: 24 },
   rotateScale: 1.0,
   driveScale: 1.0,
   shootScale: 1.0,
+  emoteScale: 1.0,
+  showEmoteMenuButton: true,
+  quickEmotes: [],
+  quickEmotePositions: {
+    spin: { xPct: 90, yPct: 30 },
+    hop: { xPct: 90, yPct: 45 },
+    wave: { xPct: 10, yPct: 38 },
+    salute: { xPct: 10, yPct: 53 },
+  },
+  quickEmoteScales: {
+    spin: 1.0,
+    hop: 1.0,
+    wave: 1.0,
+    salute: 1.0,
+  },
   opacity: 0.88,
   style: 'classic',
 };
@@ -92,14 +134,48 @@ export function clampControlPosition(
   };
 }
 
+function mirrorPosition(pos: ControlPosition): ControlPosition {
+  return {
+    xPct: clampControlNumber(100 - pos.xPct, CONTROL_X_MIN, CONTROL_X_MAX),
+    yPct: pos.yPct,
+  };
+}
+
+/** Mirrors horizontal positions across the screen while preserving selections, scales, opacity, and style. */
+export function mirrorControlLayout(layout: MobileControlLayout): MobileControlLayout {
+  const mirroredQuickPositions = {} as Record<TankEmoteId, ControlPosition>;
+  for (const emoteId of VALID_TANK_EMOTES) {
+    mirroredQuickPositions[emoteId] = mirrorPosition(layout.quickEmotePositions[emoteId]);
+  }
+  return {
+    ...cloneControlLayout(layout),
+    rotatePos: mirrorPosition(layout.rotatePos),
+    drivePos: mirrorPosition(layout.drivePos),
+    shootPos: mirrorPosition(layout.shootPos),
+    emotePos: mirrorPosition(layout.emotePos),
+    quickEmotePositions: mirroredQuickPositions,
+  };
+}
+
 export function cloneControlLayout(layout: MobileControlLayout): MobileControlLayout {
   return {
     rotatePos: { ...layout.rotatePos },
     drivePos: { ...layout.drivePos },
     shootPos: { ...layout.shootPos },
+    emotePos: { ...layout.emotePos },
     rotateScale: layout.rotateScale,
     driveScale: layout.driveScale,
     shootScale: layout.shootScale,
+    emoteScale: layout.emoteScale,
+    showEmoteMenuButton: layout.showEmoteMenuButton,
+    quickEmotes: [...layout.quickEmotes],
+    quickEmotePositions: {
+      spin: { ...layout.quickEmotePositions.spin },
+      hop: { ...layout.quickEmotePositions.hop },
+      wave: { ...layout.quickEmotePositions.wave },
+      salute: { ...layout.quickEmotePositions.salute },
+    },
+    quickEmoteScales: { ...layout.quickEmoteScales },
     opacity: layout.opacity,
     style: layout.style,
   };
@@ -110,10 +186,38 @@ function sanitizeControlLayout(raw: Partial<MobileControlLayout>): MobileControl
     ? (raw.style as ControlButtonStyle)
     : DEFAULT_CONTROL_LAYOUT.style;
 
+  const quickEmotes: TankEmoteId[] = [];
+  if (Array.isArray(raw.quickEmotes)) {
+    for (const item of raw.quickEmotes) {
+      if (
+        VALID_TANK_EMOTES.includes(item as TankEmoteId) &&
+        !quickEmotes.includes(item as TankEmoteId)
+      ) {
+        quickEmotes.push(item as TankEmoteId);
+      }
+    }
+  }
+
+  const quickEmotePositions = {} as Record<TankEmoteId, ControlPosition>;
+  const quickEmoteScales = {} as Record<TankEmoteId, number>;
+  for (const emoteId of VALID_TANK_EMOTES) {
+    quickEmotePositions[emoteId] = clampControlPosition(
+      raw.quickEmotePositions?.[emoteId],
+      DEFAULT_CONTROL_LAYOUT.quickEmotePositions[emoteId]
+    );
+    const rawScale = raw.quickEmoteScales?.[emoteId];
+    quickEmoteScales[emoteId] = clampControlNumber(
+      typeof rawScale === 'number' ? rawScale : DEFAULT_CONTROL_LAYOUT.quickEmoteScales[emoteId],
+      CONTROL_SCALE_MIN,
+      CONTROL_SCALE_MAX
+    );
+  }
+
   return {
     rotatePos: clampControlPosition(raw.rotatePos, DEFAULT_CONTROL_LAYOUT.rotatePos),
     drivePos: clampControlPosition(raw.drivePos, DEFAULT_CONTROL_LAYOUT.drivePos),
     shootPos: clampControlPosition(raw.shootPos, DEFAULT_CONTROL_LAYOUT.shootPos),
+    emotePos: clampControlPosition(raw.emotePos, DEFAULT_CONTROL_LAYOUT.emotePos),
     rotateScale: clampControlNumber(
       typeof raw.rotateScale === 'number' ? raw.rotateScale : DEFAULT_CONTROL_LAYOUT.rotateScale,
       CONTROL_SCALE_MIN,
@@ -129,6 +233,18 @@ function sanitizeControlLayout(raw: Partial<MobileControlLayout>): MobileControl
       CONTROL_SCALE_MIN,
       CONTROL_SCALE_MAX
     ),
+    emoteScale: clampControlNumber(
+      typeof raw.emoteScale === 'number' ? raw.emoteScale : DEFAULT_CONTROL_LAYOUT.emoteScale,
+      CONTROL_SCALE_MIN,
+      CONTROL_SCALE_MAX
+    ),
+    showEmoteMenuButton:
+      typeof raw.showEmoteMenuButton === 'boolean'
+        ? raw.showEmoteMenuButton
+        : DEFAULT_CONTROL_LAYOUT.showEmoteMenuButton,
+    quickEmotes,
+    quickEmotePositions,
+    quickEmoteScales,
     opacity: clampControlNumber(
       typeof raw.opacity === 'number' ? raw.opacity : DEFAULT_CONTROL_LAYOUT.opacity,
       CONTROL_OPACITY_MIN,

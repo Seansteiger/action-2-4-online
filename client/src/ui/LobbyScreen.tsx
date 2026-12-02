@@ -29,6 +29,7 @@ export interface LobbyScreenProps {
   room: RoomState | null;
   localPlayerId: string | null;
   connected: boolean;
+  pingMs?: number | null;
   error: string | null;
   onClearError: () => void;
   onOpenSettings: () => void;
@@ -50,6 +51,13 @@ const TANK_MAP_IDS: readonly TankMapId[] = [
   'spiral',
   'zones',
   'edgy',
+  'octagon',
+  'prism_pillars',
+  'prism_ring',
+  'x_cutter',
+  'corner_chutes',
+  'slant_alley',
+  'hourglass',
 ];
 const TANK_RELOAD_OPTIONS: ReadonlyArray<{ value: 2000 | 4000 | 5000; label: string }> = [
   { value: 2000, label: '2.0s Fast' },
@@ -260,15 +268,68 @@ function LeaveVoiceIcon({ className }: { className?: string }): JSX.Element {
   );
 }
 
-function ConnectionStatus({ connected }: { connected: boolean }): JSX.Element {
+function getLobbyPingStyle(pingMs: number | null): {
+  dotClass: string;
+  textClass: string;
+  title: string;
+} {
+  if (pingMs === null) {
+    return {
+      dotClass: 'bg-red-500',
+      textClass: 'text-red-400',
+      title: 'Poor or no connection',
+    };
+  }
+  if (pingMs < 80) {
+    return {
+      dotClass: 'bg-emerald-400',
+      textClass: 'text-emerald-300',
+      title: `Excellent connection (${pingMs} ms)`,
+    };
+  }
+  if (pingMs <= 160) {
+    return {
+      dotClass: 'bg-amber-400',
+      textClass: 'text-amber-300',
+      title: `Good connection (${pingMs} ms)`,
+    };
+  }
+  return {
+    dotClass: 'bg-red-500',
+    textClass: 'text-red-400',
+    title: `Poor connection (${pingMs} ms)`,
+  };
+}
+
+function ConnectionStatus({
+  connected,
+  pingMs = null,
+}: {
+  connected: boolean;
+  pingMs?: number | null;
+}): JSX.Element {
+  const showPing = connected && pingMs !== null;
+  const pingStyle = showPing ? getLobbyPingStyle(pingMs) : null;
+
   return (
     <div className="inline-flex items-center gap-2 text-xs font-medium text-[#A8A29E]">
-      <span
-        className={`h-2 w-2 rounded-full ${
-          connected ? 'bg-emerald-500' : 'bg-[#D97706]'
-        }`}
-      />
-      <span>{connected ? 'Online' : 'Connecting'}</span>
+      <span className="inline-flex items-center gap-2">
+        <span
+          className={`h-2 w-2 rounded-full ${
+            connected ? 'bg-emerald-500' : 'bg-[#D97706]'
+          }`}
+        />
+        <span>{connected ? 'Online' : 'Connecting'}</span>
+      </span>
+      {showPing && pingStyle && (
+        <span
+          title={pingStyle.title}
+          className={`inline-flex items-center gap-1.5 border-l border-[#3A3631] pl-2 font-semibold tabular-nums ${pingStyle.textClass}`}
+        >
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${pingStyle.dotClass}`} />
+          <span>{pingMs} ms</span>
+        </span>
+      )}
     </div>
   );
 }
@@ -313,17 +374,25 @@ function SettingPillGroup<T extends string | number | boolean>({
   selectedValue,
   isHost,
   onSelect,
+  compact = false,
 }: {
   label: string;
   options: ReadonlyArray<SettingOption<T>>;
   selectedValue: T;
   isHost: boolean;
   onSelect: (value: T) => void;
+  compact?: boolean;
 }): JSX.Element {
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs font-semibold text-[#A8A29E]">{label}</span>
-      <div className="flex flex-wrap gap-1.5">
+      <div
+        className={`flex flex-wrap ${
+          compact
+            ? 'max-h-28 gap-1 overflow-y-auto pr-0.5 sm:max-h-none sm:gap-1.5 sm:overflow-visible [@media(max-height:500px)]:max-h-20 [@media(max-height:500px)]:overflow-y-auto'
+            : 'gap-1.5'
+        }`}
+      >
         {options.map((opt) => {
           const active = opt.value === selectedValue;
           return (
@@ -336,7 +405,11 @@ function SettingPillGroup<T extends string | number | boolean>({
                   onSelect(opt.value);
                 }
               }}
-              className={`rounded-[8px] border px-2.5 py-1 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 ${
+              className={`rounded-[8px] border font-semibold transition-[transform,background-color,border-color,color] duration-150 ${
+                compact
+                  ? 'px-2 py-0.5 text-[11px] sm:px-2.5 sm:py-1 sm:text-xs'
+                  : 'px-2.5 py-1 text-xs'
+              } ${
                 active
                   ? 'border-[#D97706] bg-[#2C2925] text-[#F5F5F4]'
                   : 'border-[#3A3631] bg-[#181715] text-[#A8A29E]'
@@ -442,6 +515,7 @@ export function LobbyScreen({
   room,
   localPlayerId,
   connected,
+  pingMs = null,
   error,
   onClearError,
   onOpenSettings,
@@ -507,7 +581,7 @@ export function LobbyScreen({
         }}
       >
         <header className="mx-auto flex w-full max-w-md items-center justify-between">
-          <ConnectionStatus connected={connected} />
+          <ConnectionStatus connected={connected} pingMs={pingMs} />
           <button
             type="button"
             onClick={onOpenSettings}
@@ -690,7 +764,7 @@ export function LobbyScreen({
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
-            <ConnectionStatus connected={connected} />
+            <ConnectionStatus connected={connected} pingMs={pingMs} />
 
             {voiceState?.supported && (
               !voiceState.joined ? (
@@ -1015,6 +1089,7 @@ export function LobbyScreen({
               <div className="flex flex-col gap-3 divide-y divide-[#3A3631]">
                 <SettingPillGroup
                   label="Map"
+                  compact
                   options={TANK_MAP_IDS.map((id) => ({
                     value: id,
                     label: TANK_MAPS[id].name,

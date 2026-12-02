@@ -6,14 +6,19 @@ import {
   SOCCER_GOAL_HEIGHTS,
   TANK_CONFIG,
   TANK_MAPS,
+  transformPolygon,
   type EntityState,
   type GameEvent,
   type GameModeId,
   type GameSnapshot,
+  type GateRuntimeState,
   type PlayerInfo,
   type RaceTrackId,
+  type RotatorRuntimeState,
   type SoccerGoalSize,
   type TankMapId,
+  type TankMapTheme,
+  type Vec2,
 } from '@action24/shared';
 import {
   getObstaclePalette,
@@ -1007,6 +1012,403 @@ function drawBeveledWall(
   ctx.restore();
 }
 
+// ============================================================================
+// MODULE 2.1B: DYNAMIC TANK MAP ELEMENTS (SHORTCUT GATES & ROTATORS)
+// ============================================================================
+
+function drawShortcutGates(
+  ctx: CanvasRenderingContext2D,
+  gates: ReadonlyArray<GateRuntimeState>,
+  nowMs: number
+): void {
+  for (const gate of gates) {
+    const pts = gate.polygon;
+    if (pts.length < 3) continue;
+
+    const bounds = getPolygonBounds(pts);
+    const width = Math.max(1, bounds.maxX - bounds.minX);
+    const height = Math.max(1, bounds.maxY - bounds.minY);
+    const isHorizontal = width >= height;
+    const cx = gate.center.x;
+    const cy = gate.center.y;
+
+    ctx.save();
+
+    if (gate.phase === 'closed') {
+      // Drop shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+      tracePolyPath(ctx, pts, 4, 6);
+      ctx.fill();
+
+      // Metallic-slate gate block fill
+      tracePolyPath(ctx, pts);
+      const grad = ctx.createLinearGradient(bounds.minX, bounds.minY, bounds.maxX, bounds.maxY);
+      grad.addColorStop(0, '#526071');
+      grad.addColorStop(0.5, '#3E4A59');
+      grad.addColorStop(1, '#27313D');
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      // Beveled rims & recessed chevron/hazard bar trim clipped inside gate
+      ctx.save();
+      tracePolyPath(ctx, pts);
+      ctx.clip();
+
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.30)';
+      ctx.lineWidth = 5;
+      ctx.lineJoin = 'round';
+      tracePolyPath(ctx, pts, 2, 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.55)';
+      ctx.lineWidth = 6;
+      tracePolyPath(ctx, pts, -2, -2);
+      ctx.stroke();
+
+      // Recessed center hazard bar trim
+      const barW = isHorizontal ? width * 0.62 : Math.min(width * 0.52, 12);
+      const barH = isHorizontal ? Math.min(height * 0.52, 12) : height * 0.62;
+      const barX = cx - barW / 2;
+      const barY = cy - barH / 2;
+
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
+      drawRoundedRectPath(ctx, barX, barY, barW, barH, 3);
+      ctx.fill();
+
+      ctx.save();
+      drawRoundedRectPath(ctx, barX + 1, barY + 1, Math.max(1, barW - 2), Math.max(1, barH - 2), 2);
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+      ctx.lineWidth = 3.5;
+      const span = barW + barH;
+      for (let d = -span; d < span; d += 10) {
+        ctx.beginPath();
+        ctx.moveTo(barX + d, barY - 2);
+        ctx.lineTo(barX + d + barH + 4, barY + barH + 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.restore();
+
+      // Crisp charcoal outline
+      tracePolyPath(ctx, pts);
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 2.2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      // Corner bolts to distinguish shortcut gate from permanent walls
+      for (const p of pts) {
+        const bx = p.x + (cx - p.x) * 0.16;
+        const by = p.y + (cy - p.y) * 0.16;
+        ctx.fillStyle = '#0F172A';
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#94A3B8';
+        ctx.beginPath();
+        ctx.arc(bx - 0.4, by - 0.4, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (gate.phase === 'opening') {
+      const p = Math.max(0, Math.min(1, gate.progress));
+      const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.015);
+
+      // Pulsing open-slot glow underneath
+      tracePolyPath(ctx, pts);
+      ctx.fillStyle = `rgba(45, 212, 191, ${(0.12 + 0.12 * pulse + 0.08 * p).toFixed(3)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(45, 212, 191, ${(0.65 + 0.30 * pulse).toFixed(3)})`;
+      ctx.lineWidth = 2.4;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      // Retracting inner block scaling down smoothly with (1 - gate.progress)
+      const scale = Math.max(0.05, 1 - p);
+      const blockAlpha = 0.9 - 0.7 * p;
+      ctx.save();
+      ctx.globalAlpha = blockAlpha;
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+      ctx.translate(-cx, -cy);
+
+      tracePolyPath(ctx, pts);
+      ctx.fillStyle = '#3E4A59';
+      ctx.fill();
+      ctx.strokeStyle = '#2DD4BF';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    } else if (gate.phase === 'open') {
+      // Recessed open floor pad with soft teal/emerald glow
+      tracePolyPath(ctx, pts);
+      ctx.fillStyle = 'rgba(45, 212, 191, 0.22)';
+      ctx.fill();
+
+      // Subtle inner recessed rim
+      ctx.save();
+      tracePolyPath(ctx, pts);
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+      ctx.lineWidth = 5;
+      tracePolyPath(ctx, pts);
+      ctx.stroke();
+
+      // Faint bidirectional floor chevrons along the pass-through axis
+      const passAngle = isHorizontal ? Math.PI / 2 : 0;
+      const halfSpan = (isHorizontal ? width : height) * 0.28;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(passAngle);
+      ctx.strokeStyle = 'rgba(94, 234, 212, 0.42)';
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const step = Math.max(16, Math.min(28, halfSpan));
+      for (const offset of [-step * 0.65, 0, step * 0.65]) {
+        ctx.beginPath();
+        ctx.moveTo(-6, offset - 6);
+        ctx.lineTo(0, offset);
+        ctx.lineTo(-6, offset + 6);
+        ctx.moveTo(6, offset - 6);
+        ctx.lineTo(0, offset);
+        ctx.lineTo(6, offset + 6);
+        ctx.stroke();
+      }
+      ctx.restore();
+      ctx.restore();
+
+      // Dashed pass-through outline
+      tracePolyPath(ctx, pts);
+      ctx.setLineDash([8, 6]);
+      ctx.strokeStyle = 'rgba(45, 212, 191, 0.82)';
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else {
+      // 'closing': rapid amber/crimson warning pulse + diagonal warning stripes + rising shutter preview
+      const p = Math.max(0, Math.min(1, gate.progress));
+      const pulse = 0.5 + 0.5 * Math.sin(p * Math.PI * 10);
+
+      tracePolyPath(ctx, pts);
+      ctx.fillStyle = `rgba(239, 68, 68, ${(0.14 + 0.24 * pulse).toFixed(3)})`;
+      ctx.fill();
+
+      // Clipped diagonal warning stripes
+      ctx.save();
+      tracePolyPath(ctx, pts);
+      ctx.clip();
+      ctx.strokeStyle =
+        pulse > 0.5
+          ? 'rgba(245, 158, 11, 0.52)'
+          : 'rgba(239, 68, 68, 0.55)';
+      ctx.lineWidth = 6;
+      const diagSpan = width + height;
+      for (let d = -diagSpan; d < diagSpan; d += 16) {
+        ctx.beginPath();
+        ctx.moveTo(bounds.minX + d, bounds.minY - 4);
+        ctx.lineTo(bounds.minX + d + height + 8, bounds.maxY + 4);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Rising shutter preview growing from center as gate approaches closed
+      const shutterScale = 0.28 + 0.72 * p;
+      ctx.save();
+      ctx.globalAlpha = 0.22 + 0.58 * p;
+      ctx.translate(cx, cy);
+      ctx.scale(shutterScale, shutterScale);
+      ctx.translate(-cx, -cy);
+      tracePolyPath(ctx, pts);
+      ctx.fillStyle = '#334155';
+      ctx.fill();
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.restore();
+
+      // Flashing amber/crimson warning outline
+      tracePolyPath(ctx, pts);
+      ctx.strokeStyle = pulse > 0.5 ? '#F59E0B' : '#EF4444';
+      ctx.lineWidth = 2.8;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+}
+
+function drawRotators(
+  ctx: CanvasRenderingContext2D,
+  rotators: ReadonlyArray<RotatorRuntimeState>,
+  atlas: TextureAtlas,
+  tankTheme: TankMapTheme
+): void {
+  const isSlate = tankTheme === 'slate';
+  const fillStyle = atlas.concretePattern ?? (isSlate ? '#64748B' : '#6B7280');
+  const borderStroke = isSlate ? '#1E293B' : '#252A32';
+
+  for (const rotator of rotators) {
+    // 1. Subtle circular sweep track ring etched faintly on the ground underneath
+    let maxRadius = 0;
+    for (const poly of rotator.localPolygons) {
+      for (const v of poly) {
+        const dist = Math.hypot(v.x, v.y);
+        if (dist > maxRadius) maxRadius = dist;
+      }
+    }
+
+    if (maxRadius > 12) {
+      ctx.save();
+      ctx.strokeStyle = isSlate
+        ? 'rgba(30, 41, 59, 0.20)'
+        : 'rgba(92, 74, 48, 0.22)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([10, 10]);
+      ctx.beginPath();
+      ctx.arc(rotator.pivot.x, rotator.pivot.y, maxRadius * 0.86, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      ctx.strokeStyle = isSlate
+        ? 'rgba(226, 232, 240, 0.14)'
+        : 'rgba(255, 248, 230, 0.14)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(rotator.pivot.x, rotator.pivot.y, maxRadius * 0.86 - 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. Transform arm polygons
+    const worldPolys: Vec2[][] = [];
+    for (const localPoly of rotator.localPolygons) {
+      if (localPoly.length < 3) continue;
+      worldPolys.push(transformPolygon(localPoly, rotator.pivot, rotator.angle));
+    }
+
+    // 3. Ground drop shadow offset (4, 6)
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    for (const poly of worldPolys) {
+      tracePolyPath(ctx, poly, 4, 6);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 4. Beveled stone/steel rotating arms
+    for (const poly of worldPolys) {
+      const bounds = getPolygonBounds(poly);
+      ctx.save();
+
+      tracePolyPath(ctx, poly);
+      ctx.fillStyle = fillStyle;
+      ctx.fill();
+
+      ctx.save();
+      tracePolyPath(ctx, poly);
+      ctx.clip();
+
+      const lightGrad = ctx.createLinearGradient(
+        bounds.minX,
+        bounds.minY,
+        bounds.maxX,
+        bounds.maxY
+      );
+      lightGrad.addColorStop(0, isSlate ? 'rgba(226, 232, 240, 0.24)' : 'rgba(255, 250, 240, 0.20)');
+      lightGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0)');
+      lightGrad.addColorStop(1, 'rgba(15, 23, 42, 0.28)');
+      ctx.fillStyle = lightGrad;
+      ctx.fillRect(
+        bounds.minX - 2,
+        bounds.minY - 2,
+        bounds.maxX - bounds.minX + 4,
+        bounds.maxY - bounds.minY + 4
+      );
+
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(255, 250, 240, 0.34)';
+      ctx.lineWidth = 5;
+      tracePolyPath(ctx, poly, 2, 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.42)';
+      ctx.lineWidth = 6;
+      tracePolyPath(ctx, poly, -2, -2);
+      ctx.stroke();
+
+      ctx.restore();
+
+      tracePolyPath(ctx, poly);
+      ctx.strokeStyle = borderStroke;
+      ctx.lineWidth = 2.2;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    // 5. Circular mechanical center hub/axle at r.pivot
+    const px = rotator.pivot.x;
+    const py = rotator.pivot.y;
+    ctx.save();
+
+    // Hub drop shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+    ctx.beginPath();
+    ctx.arc(px + 2, py + 3, 15, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outer dark steel housing ring
+    const housingGrad = ctx.createLinearGradient(px - 15, py - 15, px + 15, py + 15);
+    housingGrad.addColorStop(0, '#475569');
+    housingGrad.addColorStop(0.5, '#1E293B');
+    housingGrad.addColorStop(1, '#0F172A');
+    ctx.fillStyle = housingGrad;
+    ctx.beginPath();
+    ctx.arc(px, py, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Inner steel collar with 6 micro rivets
+    ctx.fillStyle = '#334155';
+    ctx.beginPath();
+    ctx.arc(px, py, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#94A3B8';
+    for (let i = 0; i < 6; i++) {
+      const a = rotator.angle + (i * Math.PI) / 3;
+      ctx.beginPath();
+      ctx.arc(px + Math.cos(a) * 12.2, py + Math.sin(a) * 12.2, 1.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Brass / amber center axle bolt
+    const boltGrad = ctx.createRadialGradient(px - 1.5, py - 1.5, 1, px, py, 5.5);
+    boltGrad.addColorStop(0, '#FEF08A');
+    boltGrad.addColorStop(0.5, '#D97706');
+    boltGrad.addColorStop(1, '#78350F');
+    ctx.fillStyle = boltGrad;
+    ctx.beginPath();
+    ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#451A03';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+}
+
 function drawVictoryCrown(
   ctx: CanvasRenderingContext2D,
   centerY: number,
@@ -1946,15 +2348,20 @@ export function drawArena(
   const nowMs = performance.now();
   const atlas = getAtlas(ctx);
 
+  const tankMapId = (snapshot.mapId as TankMapId | undefined) ?? 'rocks';
+  const tankTheme: TankMapTheme | undefined =
+    snapshot.mode === 'tank'
+      ? (snapshot.tankMapState?.theme ?? TANK_MAPS[tankMapId]?.theme ?? 'desert')
+      : undefined;
+
   ctx.save();
 
   // 0. Seamless world-space perimeter bleed filling full-viewport edges
-  atlas.drawBackdropBleed(ctx, snapshot.mode, ctx.canvas.width, ctx.canvas.height);
+  atlas.drawBackdropBleed(ctx, snapshot.mode, ctx.canvas.width, ctx.canvas.height, tankTheme);
 
   // 1. Cached textured floor from TextureAtlas
   const soccerGoalSize: SoccerGoalSize = snapshot.soccerGoalSize ?? 'big';
   if (snapshot.mode === 'tank') {
-    const tankMapId = (snapshot.mapId as TankMapId | undefined) ?? 'rocks';
     const floor = atlas.getTankFloorCanvas(tankMapId);
     if (floor) ctx.drawImage(floor, 0, 0);
   } else if (snapshot.mode === 'soccer') {
@@ -1989,14 +2396,21 @@ export function drawArena(
     skidMarks.draw(ctx);
   }
 
+  // 3.5. Dynamic Tank shortcut gates (before tanks & bullets so tanks drive over open pads)
+  if (snapshot.mode === 'tank' && snapshot.tankMapState && snapshot.tankMapState.gates.length > 0) {
+    drawShortcutGates(ctx, snapshot.tankMapState.gates, nowMs);
+  }
+
   // 4. Walls / bumpers (Tank visualObstacles are baked once into TextureAtlas.getTankFloorCanvas)
   if (snapshot.mode === 'tank') {
-    const tankMapId = (snapshot.mapId as TankMapId | undefined) ?? 'rocks';
     const visualObstacles = TANK_MAPS[tankMapId]?.visualObstacles;
     if (!visualObstacles || visualObstacles.length === 0) {
       for (const wall of walls) {
         drawBeveledWall(ctx, wall, atlas);
       }
+    }
+    if (snapshot.tankMapState && snapshot.tankMapState.rotators.length > 0) {
+      drawRotators(ctx, snapshot.tankMapState.rotators, atlas, tankTheme ?? 'desert');
     }
   } else {
     for (const wall of walls) {

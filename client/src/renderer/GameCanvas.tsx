@@ -3,6 +3,7 @@ import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
   buildTaperedCapsuleVertices,
+  collideCirclePolygon,
   getTankSpeedScale,
   getTankTurnRate,
   lerpAngle,
@@ -12,6 +13,7 @@ import {
   TANK_CONFIG,
   TANK_DEFAULT_SPEED,
   TANK_MAPS,
+  transformPolygon,
   type GameModeId,
   type GameSnapshot,
   type PlayerInfo,
@@ -213,13 +215,35 @@ function isPointInConvexPolygon(px: number, py: number, pts: ReadonlyArray<Vec2>
   return sign !== 0;
 }
 
+function getDynamicTankPolygons(snapshot: GameSnapshot): Vec2[][] {
+  const mapState = snapshot.tankMapState;
+  if (!mapState) {
+    return [];
+  }
+  const polys: Vec2[][] = [];
+  for (const r of mapState.rotators) {
+    for (const localPoly of r.localPolygons) {
+      if (localPoly.length >= 3) {
+        polys.push(transformPolygon(localPoly, r.pivot, r.angle));
+      }
+    }
+  }
+  for (const gate of mapState.gates) {
+    if ((gate.phase === 'closed' || gate.phase === 'opening') && gate.polygon.length >= 3) {
+      polys.push(gate.polygon);
+    }
+  }
+  return polys;
+}
+
 function resolveTankPositionAndVelocity(
   startX: number,
   startY: number,
   startVx: number,
   startVy: number,
   radius: number,
-  obstacles: ReadonlyArray<ClientTankObstacle>
+  obstacles: ReadonlyArray<ClientTankObstacle>,
+  dynamicPolygons?: ReadonlyArray<ReadonlyArray<Vec2>>
 ): { x: number; y: number; vx: number; vy: number } {
   let x = startX;
   let y = startY;
@@ -333,6 +357,21 @@ function resolveTankPositionAndVelocity(
         vy -= vn * ny;
       }
     }
+
+    if (dynamicPolygons && dynamicPolygons.length > 0) {
+      for (const poly of dynamicPolygons) {
+        const hit = collideCirclePolygon(x, y, radius, poly);
+        if (hit) {
+          x += hit.nx * hit.pen;
+          y += hit.ny * hit.pen;
+          const vn = vx * hit.nx + vy * hit.ny;
+          if (vn < 0) {
+            vx -= vn * hit.nx;
+            vy -= vn * hit.ny;
+          }
+        }
+      }
+    }
   }
 
   clampBounds();
@@ -349,7 +388,8 @@ function stepPredictedTankMotion(
   dtSec: number,
   obstacles: ReadonlyArray<ClientTankObstacle>,
   speedMultiplier: number,
-  tankDrift: TankDriftPreset
+  tankDrift: TankDriftPreset,
+  dynamicPolygons?: ReadonlyArray<ReadonlyArray<Vec2>>
 ): { x: number; y: number; vx: number; vy: number } {
   const { vx: nextVx, vy: nextVy } = stepTankDriveVelocity(
     vx,
@@ -370,7 +410,8 @@ function stepPredictedTankMotion(
     nextVx,
     nextVy,
     TANK_CONFIG.radius,
-    obstacles
+    obstacles,
+    dynamicPolygons
   );
 }
 
@@ -839,6 +880,7 @@ export function GameCanvas({
               } else {
                 const pred = predictedTankRef.current;
                 const obstacles = getTankObstaclesForMap(targetMapId);
+                const dynamicPolygons = getDynamicTankPolygons(activeLatest);
                 const { moveX, moveY } = inputManager.getCurrentTankInput();
                 const isRotating = Math.abs(moveX) > TANK_CONFIG.inputDeadzone;
 
@@ -892,7 +934,8 @@ export function GameCanvas({
                   dtSec,
                   obstacles,
                   tankSpeed,
-                  tankDrift
+                  tankDrift,
+                  dynamicPolygons
                 );
                 pred.x = stepped.x;
                 pred.y = stepped.y;
@@ -907,7 +950,7 @@ export function GameCanvas({
                   angle: pred.angle,
                   dtSec,
                 });
-                if (pendingTankInputsRef.current.length > 60) {
+                if (pendingTankInputsRef.current.length > 90) {
                   pendingTankInputsRef.current.shift();
                 }
 
@@ -935,7 +978,8 @@ export function GameCanvas({
                         entry.dtSec,
                         obstacles,
                         tankSpeed,
-                        tankDrift
+                        tankDrift,
+                        dynamicPolygons
                       );
                       reconX = sim.x;
                       reconY = sim.y;
@@ -947,22 +991,25 @@ export function GameCanvas({
                     const errY = reconY - pred.y;
                     const errDist = Math.hypot(errX, errY);
 
-                    if (errDist > 85) {
+                    if (errDist > 110) {
                       pred.x = reconX;
                       pred.y = reconY;
                       pred.vx = reconVx;
                       pred.vy = reconVy;
                       pred.angle = serverTank.angle;
                       inputManager.setPredictedTankAngle(pred.angle);
-                    } else if (errDist > 1.5) {
-                      const posAlpha = 1 - Math.exp(-10 * dtSec);
+                    } else if (errDist >= 2.5) {
+                      const blendT = Math.min(1, Math.max(0, (errDist - 30) / (110 - 30)));
+                      const rate = errDist <= 30 ? 6 : 6 + (11 - 6) * blendT;
+                      const posAlpha = 1 - Math.exp(-rate * dtSec);
                       const clamped = resolveTankPositionAndVelocity(
                         pred.x + errX * posAlpha,
                         pred.y + errY * posAlpha,
                         pred.vx,
                         pred.vy,
                         TANK_CONFIG.radius,
-                        obstacles
+                        obstacles,
+                        dynamicPolygons
                       );
                       pred.x = clamped.x;
                       pred.y = clamped.y;

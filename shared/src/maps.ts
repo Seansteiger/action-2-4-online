@@ -1,4 +1,10 @@
-import { ARENA_HEIGHT, ARENA_WIDTH, type RaceTrackId, type TankMapId } from './constants.js';
+import {
+  ARENA_HEIGHT,
+  ARENA_WIDTH,
+  type RaceTrackId,
+  type TankMapId,
+  type TankMapTheme,
+} from './constants.js';
 import type { Vec2 } from './types.js';
 
 export type TankObstacleStyle = 'rock' | 'stone' | 'wood';
@@ -37,14 +43,44 @@ export interface TankVisualObstacle {
   isInterior?: boolean;
 }
 
+export interface RotatingObstacleDef {
+  id: string;
+  pivot: Vec2;
+  /** Radians per second (positive = clockwise) */
+  angularSpeed: number;
+  initialAngle: number;
+  /** Convex polygons defined in LOCAL space around (0, 0) */
+  localPolygons: Vec2[][];
+}
+
+export interface ShortcutGateDef {
+  id: string;
+  polygon: Vec2[];
+  center: Vec2;
+  /** Unit normal perpendicular to the wall for anti-crush pushout */
+  normal: Vec2;
+}
+
+export interface ShortcutGateConfig {
+  concurrentOpen: number;
+  openingTelegraphMs: number;
+  openDurationMs: number;
+  closingWarningMs: number;
+  cooldownBetweenCyclesMs: number;
+}
+
 export interface TankMapDef {
   id: TankMapId;
   name: string;
   description: string;
+  theme?: TankMapTheme;
   spawns: ReadonlyArray<{ x: number; y: number; angle: number }>;
   obstacles: ReadonlyArray<TankObstacleDef>;
   visualObstacles?: ReadonlyArray<TankVisualObstacle>;
   grassZones?: ReadonlyArray<ReadonlyArray<Vec2>>;
+  rotators?: ReadonlyArray<RotatingObstacleDef>;
+  shortcutGates?: ReadonlyArray<ShortcutGateDef>;
+  shortcutConfig?: ShortcutGateConfig;
 }
 
 /**
@@ -114,6 +150,366 @@ export function polygonCentroid(pts: ReadonlyArray<Vec2>): Vec2 {
 }
 
 /**
+ * Ensures polygon vertices are wound clockwise in Y-down screen coordinates
+ * (positive signed shoelace sum).
+ */
+export function ensureClockwise(verts: ReadonlyArray<Vec2>): Vec2[] {
+  let signed = 0;
+  const n = verts.length;
+  for (let i = 0; i < n; i++) {
+    const a = verts[i];
+    const b = verts[(i + 1) % n];
+    signed += a.x * b.y - b.x * a.y;
+  }
+  const copy = verts.map((v) => ({ x: v.x, y: v.y }));
+  return signed >= 0 ? copy : copy.reverse();
+}
+
+/**
+ * Rotates and translates a local-space polygon around a pivot by angle (radians).
+ */
+export function transformPolygon(
+  local: ReadonlyArray<Vec2>,
+  pivot: Vec2,
+  angle: number
+): Vec2[] {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return local.map((p) => ({
+    x: pivot.x + p.x * cos - p.y * sin,
+    y: pivot.y + p.x * sin + p.y * cos,
+  }));
+}
+
+/**
+ * Exact Circle vs. Convex Clockwise Polygon collision (Y-down screen coords).
+ * Returns outward pushout normal and positive penetration depth if intersecting, or null.
+ */
+export function collideCirclePolygon(
+  cx: number,
+  cy: number,
+  radius: number,
+  verts: ReadonlyArray<Vec2>
+): { nx: number; ny: number; pen: number } | null {
+  const n = verts.length;
+  if (n < 3) return null;
+
+  let inside = true;
+  let maxSignedDist = -Infinity;
+  let insideNormal = { x: 0, y: -1 };
+
+  let bestDistSq = Infinity;
+  let closestX = 0;
+  let closestY = 0;
+  let closestEdgeNormal = { x: 0, y: -1 };
+
+  for (let i = 0; i < n; i++) {
+    const a = verts[i];
+    const b = verts[(i + 1) % n];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const edgeLenSq = ex * ex + ey * ey;
+    const edgeLen = Math.sqrt(edgeLenSq) || 1;
+
+    // Outward normal for clockwise polygon in Y-down screen coordinates
+    const enx = ey / edgeLen;
+    const eny = -ex / edgeLen;
+
+    const signedDist = (cx - a.x) * enx + (cy - a.y) * eny;
+    if (signedDist > 0) {
+      inside = false;
+    }
+    if (signedDist > maxSignedDist) {
+      maxSignedDist = signedDist;
+      insideNormal = { x: enx, y: eny };
+    }
+
+    const t = Math.max(
+      0,
+      Math.min(1, ((cx - a.x) * ex + (cy - a.y) * ey) / (edgeLenSq || 1))
+    );
+    const px = a.x + ex * t;
+    const py = a.y + ey * t;
+    const dx = cx - px;
+    const dy = cy - py;
+    const dSq = dx * dx + dy * dy;
+
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      closestX = px;
+      closestY = py;
+      closestEdgeNormal = { x: enx, y: eny };
+    }
+  }
+
+  if (inside) {
+    return {
+      nx: insideNormal.x,
+      ny: insideNormal.y,
+      pen: radius - maxSignedDist,
+    };
+  }
+
+  if (bestDistSq < radius * radius) {
+    const dist = Math.sqrt(bestDistSq);
+    if (dist < 1e-5) {
+      return { nx: closestEdgeNormal.x, ny: closestEdgeNormal.y, pen: radius };
+    }
+    return {
+      nx: (cx - closestX) / dist,
+      ny: (cy - closestY) / dist,
+      pen: radius - dist,
+    };
+  }
+
+  return null;
+}
+
+const TANK_ARENA_BORDER_W = 1280;
+const TANK_ARENA_BORDER_H = 720;
+const TANK_ARENA_BORDER_T = 24;
+
+function makeOrientedRect(
+  cx: number,
+  cy: number,
+  width: number,
+  height: number,
+  angleDeg: number
+): Vec2[] {
+  const rad = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const hw = width / 2;
+  const hh = height / 2;
+  const corners: Vec2[] = [
+    { x: -hw, y: -hh },
+    { x: hw, y: -hh },
+    { x: hw, y: hh },
+    { x: -hw, y: hh },
+  ];
+  return ensureClockwise(
+    corners.map((p) => ({
+      x: cx + p.x * cos - p.y * sin,
+      y: cy + p.x * sin + p.y * cos,
+    }))
+  );
+}
+
+function makeDiamond(cx: number, cy: number, rx: number, ry: number): Vec2[] {
+  return ensureClockwise([
+    { x: cx, y: cy - ry },
+    { x: cx + rx, y: cy },
+    { x: cx, y: cy + ry },
+    { x: cx - rx, y: cy },
+  ]);
+}
+
+function makeTriangle(cx: number, cy: number, radius: number, angleDeg: number): Vec2[] {
+  const baseRad = (angleDeg * Math.PI) / 180;
+  const pts: Vec2[] = [];
+  for (let i = 0; i < 3; i++) {
+    const a = baseRad + (i * Math.PI * 2) / 3;
+    pts.push({ x: cx + Math.cos(a) * radius, y: cy + Math.sin(a) * radius });
+  }
+  return ensureClockwise(pts);
+}
+
+function makeCornerWedges(leg: number): Vec2[][] {
+  const w = TANK_ARENA_BORDER_W;
+  const h = TANK_ARENA_BORDER_H;
+  const b = TANK_ARENA_BORDER_T;
+  return [
+    ensureClockwise([
+      { x: b, y: b },
+      { x: b + leg, y: b },
+      { x: b, y: b + leg },
+    ]),
+    ensureClockwise([
+      { x: w - b, y: b },
+      { x: w - b, y: b + leg },
+      { x: w - b - leg, y: b },
+    ]),
+    ensureClockwise([
+      { x: w - b, y: h - b },
+      { x: w - b - leg, y: h - b },
+      { x: w - b, y: h - b - leg },
+    ]),
+    ensureClockwise([
+      { x: b, y: h - b },
+      { x: b, y: h - b - leg },
+      { x: b + leg, y: h - b },
+    ]),
+  ];
+}
+
+function makeChevronPair(
+  tipX: number,
+  tipY: number,
+  pointAngleDeg: number,
+  armLen: number,
+  thickness: number
+): Vec2[][] {
+  const rad = (pointAngleDeg * Math.PI) / 180;
+  const ux = Math.cos(rad);
+  const uy = Math.sin(rad);
+  const vx = -uy;
+  const vy = ux;
+
+  const pIn: Vec2 = { x: tipX, y: tipY };
+  const pOut: Vec2 = {
+    x: tipX - ux * thickness * Math.SQRT2,
+    y: tipY - uy * thickness * Math.SQRT2,
+  };
+
+  const buildArm = (sign: 1 | -1): Vec2[] => {
+    const ax = (-ux + sign * vx) * Math.SQRT1_2;
+    const ay = (-uy + sign * vy) * Math.SQRT1_2;
+    const nx = (-ux - sign * vx) * Math.SQRT1_2;
+    const ny = (-uy - sign * vy) * Math.SQRT1_2;
+
+    const eIn: Vec2 = { x: pIn.x + ax * armLen, y: pIn.y + ay * armLen };
+    const eOut: Vec2 = { x: eIn.x + nx * thickness, y: eIn.y + ny * thickness };
+    return ensureClockwise([pIn, eIn, eOut, pOut]);
+  };
+
+  return [buildArm(-1), buildArm(1)];
+}
+
+function makeWallSegment(a: Vec2, b: Vec2, thickness: number): {
+  polygon: Vec2[];
+  center: Vec2;
+  normal: Vec2;
+} {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const center = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const normal = { x: -dy / len, y: dx / len };
+  return {
+    polygon: makeOrientedRect(center.x, center.y, len, thickness, angleDeg),
+    center,
+    normal,
+  };
+}
+
+function buildSlantAlleyData(): {
+  staticPolygons: Vec2[][];
+  shortcutGates: ShortcutGateDef[];
+} {
+  const t = 26;
+  const staticPolygons: Vec2[][] = [];
+  const shortcutGates: ShortcutGateDef[] = [];
+
+  const addWall = (x1: number, y1: number, x2: number, y2: number) => {
+    staticPolygons.push(makeWallSegment({ x: x1, y: y1 }, { x: x2, y: y2 }, t).polygon);
+  };
+
+  const addGate = (id: string, x1: number, y1: number, x2: number, y2: number) => {
+    const seg = makeWallSegment({ x: x1, y: y1 }, { x: x2, y: y2 }, t);
+    shortcutGates.push({ id, ...seg });
+  };
+
+  // Line -2 (x + y = 590)
+  addWall(130, 460, 315, 275);
+  addGate('gate_nw', 315, 275, 385, 205);
+  addWall(385, 205, 465, 125);
+
+  // Line -1 (x + y = 795)
+  addWall(225, 570, 335, 460);
+  addGate('gate_w', 335, 460, 405, 390);
+  addWall(405, 390, 565, 230);
+  addGate('gate_n', 565, 230, 635, 160);
+  addWall(635, 160, 670, 125);
+
+  // Line 0 (x + y = 1000 — Central Diagonal Spine)
+  addWall(415, 585, 590, 410);
+  addGate('gate_center', 590, 410, 690, 310);
+  addWall(690, 310, 865, 135);
+
+  // Line +1 (x + y = 1205)
+  addWall(610, 595, 645, 560);
+  addGate('gate_s', 645, 560, 715, 490);
+  addWall(715, 490, 875, 330);
+  addGate('gate_e', 875, 330, 945, 260);
+  addWall(945, 260, 1055, 150);
+
+  // Line +2 (x + y = 1410)
+  addWall(815, 595, 895, 515);
+  addGate('gate_se', 895, 515, 965, 445);
+  addWall(965, 445, 1150, 260);
+
+  // Two +45 deg corner baffles matching the zig-zag aesthetic
+  staticPolygons.push(makeOrientedRect(215, 195, 110, 24, 45));
+  staticPolygons.push(makeOrientedRect(1065, 525, 110, 24, 45));
+
+  return { staticPolygons, shortcutGates };
+}
+
+function buildPolygonTankMap(opts: {
+  id: TankMapId;
+  name: string;
+  description: string;
+  theme: TankMapTheme;
+  spawns: ReadonlyArray<{ x: number; y: number; angle: number }>;
+  staticPolygons: ReadonlyArray<ReadonlyArray<Vec2>>;
+  rotators?: ReadonlyArray<RotatingObstacleDef>;
+  shortcutGates?: ReadonlyArray<ShortcutGateDef>;
+  shortcutConfig?: ShortcutGateConfig;
+}): TankMapDef {
+  const style: TankObstacleStyle = opts.theme === 'slate' ? 'stone' : 'rock';
+  const cwPolys = opts.staticPolygons.map((poly) => ensureClockwise(poly));
+
+  const obstacles: TankObstacleDef[] = cwPolys.map((points, i) => ({
+    id: `${opts.id}_poly_${i}`,
+    kind: 'poly',
+    style,
+    points,
+  }));
+
+  const visualObstacles: TankVisualObstacle[] = [
+    {
+      style,
+      isInterior: false,
+      points: [
+        { x: -6, y: -6 },
+        { x: 1286, y: -6 },
+        { x: 1286, y: 726 },
+        { x: -6, y: 726 },
+      ],
+      holes: [
+        [
+          { x: 24, y: 24 },
+          { x: 1256, y: 24 },
+          { x: 1256, y: 696 },
+          { x: 24, y: 696 },
+        ],
+      ],
+    },
+    ...cwPolys.map((points) => ({
+      style,
+      isInterior: true,
+      points,
+    })),
+  ];
+
+  return {
+    id: opts.id,
+    name: opts.name,
+    description: opts.description,
+    theme: opts.theme,
+    spawns: opts.spawns,
+    obstacles,
+    visualObstacles,
+    ...(opts.rotators ? { rotators: opts.rotators } : {}),
+    ...(opts.shortcutGates ? { shortcutGates: opts.shortcutGates } : {}),
+    ...(opts.shortcutConfig ? { shortcutConfig: opts.shortcutConfig } : {}),
+  };
+}
+
+const slantAlleyData = buildSlantAlleyData();
+
+/**
  * Recreated Tank Fight stages modeled directly on Action for 2-4 Players (apesoup):
  * 1. Rocks  2. Big Block  3. Stony Wood  4. Fortress  5. Spiral  6. Zones  7. Edgy
  */
@@ -131,61 +527,76 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
         style: 'rock',
         isInterior: false,
         points: [{ x: 1286.0, y: -6.0 }, { x: -6.0, y: -6.0 }, { x: -6.0, y: 726.0 }, { x: 1286.0, y: 726.0 }],
-        holes: [[{ x: 783.0, y: 27.8 }, { x: 904.2, y: 28.1 }, { x: 1091.3, y: 31.0 }, { x: 1216.9, y: 34.8 }, { x: 1238.3, y: 58.8 }, { x: 1242.4, y: 44.0 }, { x: 1227.6, y: 28.5 }, { x: 1223.2, y: 27.3 }, { x: 1250.3, y: 26.9 }, { x: 1252.7, y: 38.4 }, { x: 1254.0, y: 62.1 }, { x: 1253.3, y: 248.6 }, { x: 1249.9, y: 430.2 }, { x: 1246.0, y: 522.1 }, { x: 1236.0, y: 627.4 }, { x: 1059.7, y: 684.7 }, { x: 820.1, y: 688.3 }, { x: 219.4, y: 692.4 }, { x: 139.5, y: 694.7 }, { x: 54.5, y: 690.1 }, { x: 37.6, y: 664.6 }, { x: 40.7, y: 479.6 }, { x: 38.1, y: 348.3 }, { x: 35.6, y: 276.4 }, { x: 32.3, y: 212.5 }, { x: 26.8, y: 145.3 }, { x: 26.9, y: 126.3 }, { x: 29.1, y: 101.7 }, { x: 30.8, y: 93.5 }, { x: 34.2, y: 87.5 }, { x: 257.7, y: 52.3 }, { x: 608.3, y: 36.8 }, { x: 690.3, y: 31.5 }]],
+        holes: [[{ x: 724.2, y: 56.8 }, { x: 775.5, y: 45.3 }, { x: 889.1, y: 47.1 }, { x: 977.7, y: 55.4 }, { x: 1040.8, y: 67.8 }, { x: 1083.3, y: 81.7 }, { x: 1110.3, y: 94.9 }, { x: 1135.4, y: 110.6 }, { x: 1141.5, y: 107.1 }, { x: 1164.8, y: 84.7 }, { x: 1189.8, y: 49.8 }, { x: 1198.8, y: 41.2 }, { x: 1210.3, y: 36.7 }, { x: 1219.6, y: 36.4 }, { x: 1228.6, y: 38.8 }, { x: 1238.8, y: 45.7 }, { x: 1244.3, y: 53.2 }, { x: 1247.8, y: 65.1 }, { x: 1246.8, y: 163.8 }, { x: 1242.7, y: 250.5 }, { x: 1234.1, y: 338.6 }, { x: 1218.7, y: 426.6 }, { x: 1198.8, y: 493.5 }, { x: 1190.5, y: 507.3 }, { x: 1119.5, y: 575.1 }, { x: 977.9, y: 621.4 }, { x: 797.4, y: 646.8 }, { x: 598.9, y: 659.4 }, { x: 404.3, y: 666.9 }, { x: 239.6, y: 676.4 }, { x: 141.9, y: 693.1 }, { x: 129.5, y: 691.5 }, { x: 116.4, y: 683.1 }, { x: 109.7, y: 672.5 }, { x: 107.6, y: 660.2 }, { x: 115.0, y: 625.5 }, { x: 135.8, y: 493.7 }, { x: 137.4, y: 460.3 }, { x: 131.4, y: 410.2 }, { x: 118.7, y: 349.9 }, { x: 100.4, y: 285.4 }, { x: 77.4, y: 223.4 }, { x: 50.7, y: 169.9 }, { x: 38.0, y: 149.2 }, { x: 38.6, y: 130.8 }, { x: 46.8, y: 117.8 }, { x: 54.4, y: 112.4 }, { x: 66.4, y: 109.1 }, { x: 90.8, y: 113.0 }, { x: 466.4, y: 220.3 }, { x: 615.4, y: 109.3 }, { x: 647.7, y: 89.6 }, { x: 684.2, y: 71.6 }]],
       },
       {
         style: 'rock',
         isInterior: true,
-        points: [{ x: 489.4, y: 397.7 }, { x: 475.7, y: 388.9 }, { x: 462.1, y: 383.9 }, { x: 447.5, y: 381.6 }, { x: 388.2, y: 379.0 }, { x: 325.3, y: 370.0 }, { x: 281.7, y: 406.8 }, { x: 215.8, y: 468.6 }, { x: 294.0, y: 506.2 }, { x: 371.0, y: 518.8 }, { x: 446.2, y: 484.5 }, { x: 468.4, y: 470.0 }, { x: 482.6, y: 456.3 }, { x: 490.2, y: 443.0 }, { x: 492.8, y: 429.2 }],
+        points: [{ x: 472.2, y: 404.0 }, { x: 460.4, y: 396.4 }, { x: 448.7, y: 392.1 }, { x: 436.1, y: 390.1 }, { x: 385.0, y: 387.9 }, { x: 330.8, y: 380.1 }, { x: 293.2, y: 411.8 }, { x: 236.4, y: 465.1 }, { x: 303.8, y: 497.5 }, { x: 370.2, y: 508.4 }, { x: 435.0, y: 478.8 }, { x: 454.1, y: 466.3 }, { x: 466.4, y: 454.5 }, { x: 472.9, y: 443.0 }, { x: 475.2, y: 431.1 }],
       },
       {
         style: 'rock',
         isInterior: true,
-        points: [{ x: 1040.0, y: 209.7 }, { x: 1033.0, y: 191.2 }, { x: 1019.0, y: 172.2 }, { x: 999.0, y: 153.9 }, { x: 973.9, y: 137.5 }, { x: 944.7, y: 124.7 }, { x: 912.8, y: 116.3 }, { x: 879.1, y: 114.1 }, { x: 844.6, y: 119.2 }, { x: 811.2, y: 129.1 }, { x: 750.2, y: 154.0 }, { x: 722.0, y: 169.9 }, { x: 695.0, y: 188.3 }, { x: 668.8, y: 209.8 }, { x: 643.1, y: 234.6 }, { x: 617.7, y: 263.3 }, { x: 663.3, y: 278.6 }, { x: 731.3, y: 297.2 }, { x: 785.2, y: 305.5 }, { x: 884.1, y: 315.7 }, { x: 965.2, y: 283.7 }, { x: 1014.5, y: 260.8 }, { x: 1028.8, y: 250.2 }, { x: 1037.5, y: 238.8 }, { x: 1041.0, y: 225.7 }],
+        points: [{ x: 1039.2, y: 222.7 }, { x: 1033.2, y: 206.8 }, { x: 1021.1, y: 190.4 }, { x: 1003.9, y: 174.6 }, { x: 982.2, y: 160.5 }, { x: 957.1, y: 149.4 }, { x: 929.6, y: 142.2 }, { x: 900.5, y: 140.3 }, { x: 870.8, y: 144.7 }, { x: 842.0, y: 153.2 }, { x: 789.4, y: 174.7 }, { x: 765.1, y: 188.4 }, { x: 741.8, y: 204.3 }, { x: 719.2, y: 222.8 }, { x: 697.1, y: 244.2 }, { x: 675.2, y: 268.9 }, { x: 714.5, y: 282.1 }, { x: 773.1, y: 298.1 }, { x: 819.6, y: 305.3 }, { x: 904.8, y: 314.1 }, { x: 974.7, y: 286.5 }, { x: 1017.2, y: 266.8 }, { x: 1029.6, y: 257.6 }, { x: 1037.1, y: 247.8 }, { x: 1040.1, y: 236.5 }],
       },
       {
         style: 'rock',
         isInterior: true,
-        points: [{ x: 986.3, y: 488.5 }, { x: 996.2, y: 457.4 }, { x: 988.4, y: 433.6 }, { x: 967.3, y: 416.8 }, { x: 936.4, y: 406.5 }, { x: 899.8, y: 402.3 }, { x: 860.9, y: 403.9 }, { x: 824.1, y: 411.0 }, { x: 792.8, y: 423.3 }, { x: 769.5, y: 436.7 }, { x: 752.7, y: 448.8 }, { x: 740.3, y: 460.9 }, { x: 730.1, y: 474.1 }, { x: 672.4, y: 564.7 }, { x: 711.3, y: 575.4 }, { x: 759.4, y: 584.2 }, { x: 805.3, y: 583.5 }, { x: 855.3, y: 587.6 }, { x: 884.8, y: 569.7 }, { x: 945.7, y: 544.6 }, { x: 956.5, y: 534.5 }, { x: 969.4, y: 516.9 }],
+        points: [{ x: 966.8, y: 461.2 }, { x: 975.3, y: 434.4 }, { x: 968.6, y: 413.9 }, { x: 950.4, y: 399.4 }, { x: 923.8, y: 390.5 }, { x: 892.2, y: 386.9 }, { x: 858.7, y: 388.3 }, { x: 827.0, y: 394.4 }, { x: 800.0, y: 405.0 }, { x: 779.9, y: 416.6 }, { x: 765.4, y: 427.0 }, { x: 754.7, y: 437.4 }, { x: 745.9, y: 448.8 }, { x: 696.2, y: 526.9 }, { x: 729.7, y: 536.1 }, { x: 771.2, y: 543.7 }, { x: 810.8, y: 543.1 }, { x: 853.9, y: 546.7 }, { x: 879.3, y: 531.2 }, { x: 931.8, y: 509.6 }, { x: 941.1, y: 500.9 }, { x: 952.2, y: 485.7 }],
       },
     ],
     spawns: [
       { x: 213.9, y: 227.6, angle: 0.301 },
-      { x: 1020.0, y: 92.0, angle: 2.537 },
+      { x: 996.8, y: 113.6, angle: 2.537 },
       { x: 1053.4, y: 434.2, angle: -2.964 },
       { x: 281.3, y: 553.9, angle: -0.496 },
     ],
     obstacles: [
-      { id: 'rocks_cliff_0', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: -6.0 }, { x: 1286.0, y: 726.0 }, { x: 1252.7, y: 38.4 }] },
-      { id: 'rocks_cliff_1', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: -6.0 }, { x: 1252.7, y: 38.4 }, { x: 1250.3, y: 26.9 }] },
-      { id: 'rocks_cliff_2', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: -6.0 }, { x: 1250.3, y: 26.9 }, { x: 1223.2, y: 27.3 }, { x: -6.0, y: -6.0 }] },
-      { id: 'rocks_cliff_3', kind: 'poly', style: 'rock', points: [{ x: 1223.2, y: 27.3 }, { x: 1227.6, y: 28.5 }, { x: 1216.9, y: 34.8 }, { x: 1091.3, y: 31.0 }, { x: -6.0, y: -6.0 }] },
-      { id: 'rocks_cliff_4', kind: 'poly', style: 'rock', points: [{ x: 1242.4, y: 44.0 }, { x: 1238.3, y: 58.8 }, { x: 1216.9, y: 34.8 }, { x: 1227.6, y: 28.5 }] },
-      { id: 'rocks_cliff_5', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 1091.3, y: 31.0 }, { x: 904.2, y: 28.1 }] },
-      { id: 'rocks_cliff_6', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 904.2, y: 28.1 }, { x: 783.0, y: 27.8 }] },
-      { id: 'rocks_cliff_7', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 783.0, y: 27.8 }, { x: 690.3, y: 31.5 }] },
-      { id: 'rocks_cliff_8', kind: 'poly', style: 'rock', points: [{ x: 690.3, y: 31.5 }, { x: 608.3, y: 36.8 }, { x: 257.7, y: 52.3 }, { x: -6.0, y: -6.0 }] },
-      { id: 'rocks_cliff_9', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 257.7, y: 52.3 }, { x: 34.2, y: 87.5 }] },
-      { id: 'rocks_cliff_10', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 34.2, y: 87.5 }, { x: 30.8, y: 93.5 }] },
-      { id: 'rocks_cliff_11', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 30.8, y: 93.5 }, { x: 29.1, y: 101.7 }] },
-      { id: 'rocks_cliff_12', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 29.1, y: 101.7 }, { x: 26.9, y: 126.3 }] },
-      { id: 'rocks_cliff_13', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 26.9, y: 126.3 }, { x: 26.8, y: 145.3 }] },
-      { id: 'rocks_cliff_14', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 26.8, y: 145.3 }, { x: 32.3, y: 212.5 }, { x: 35.6, y: 276.4 }, { x: 38.1, y: 348.3 }, { x: 40.7, y: 479.6 }, { x: 37.6, y: 664.6 }, { x: -6.0, y: 726.0 }] },
-      { id: 'rocks_cliff_15', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: 726.0 }, { x: 37.6, y: 664.6 }, { x: 54.5, y: 690.1 }] },
-      { id: 'rocks_cliff_16', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: 726.0 }, { x: 54.5, y: 690.1 }, { x: 139.5, y: 694.7 }] },
-      { id: 'rocks_cliff_17', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: 726.0 }, { x: 139.5, y: 694.7 }, { x: 219.4, y: 692.4 }, { x: 820.1, y: 688.3 }, { x: 1286.0, y: 726.0 }] },
-      { id: 'rocks_cliff_18', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 820.1, y: 688.3 }, { x: 1059.7, y: 684.7 }] },
-      { id: 'rocks_cliff_19', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1059.7, y: 684.7 }, { x: 1236.0, y: 627.4 }] },
-      { id: 'rocks_cliff_20', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1236.0, y: 627.4 }, { x: 1246.0, y: 522.1 }] },
-      { id: 'rocks_cliff_21', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1246.0, y: 522.1 }, { x: 1249.9, y: 430.2 }] },
-      { id: 'rocks_cliff_22', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1249.9, y: 430.2 }, { x: 1253.3, y: 248.6 }] },
-      { id: 'rocks_cliff_23', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1253.3, y: 248.6 }, { x: 1254.0, y: 62.1 }] },
-      { id: 'rocks_obs_0', kind: 'poly', style: 'rock', points: [{ x: 492.8, y: 429.2 }, { x: 490.2, y: 443.0 }, { x: 482.6, y: 456.3 }, { x: 468.4, y: 470.0 }, { x: 446.2, y: 484.5 }, { x: 371.0, y: 518.8 }, { x: 294.0, y: 506.2 }, { x: 215.8, y: 468.6 }, { x: 281.7, y: 406.8 }, { x: 325.3, y: 370.0 }, { x: 388.2, y: 379.0 }, { x: 489.4, y: 397.7 }] },
-      { id: 'rocks_obs_1', kind: 'poly', style: 'rock', points: [{ x: 388.2, y: 379.0 }, { x: 447.5, y: 381.6 }, { x: 462.1, y: 383.9 }, { x: 475.7, y: 388.9 }, { x: 489.4, y: 397.7 }] },
-      { id: 'rocks_obs_2', kind: 'poly', style: 'rock', points: [{ x: 1041.0, y: 225.7 }, { x: 1037.5, y: 238.8 }, { x: 1028.8, y: 250.2 }, { x: 1014.5, y: 260.8 }, { x: 965.2, y: 283.7 }, { x: 884.1, y: 315.7 }, { x: 785.2, y: 305.5 }, { x: 731.3, y: 297.2 }, { x: 663.3, y: 278.6 }, { x: 617.7, y: 263.3 }, { x: 643.1, y: 234.6 }, { x: 668.8, y: 209.8 }, { x: 695.0, y: 188.3 }, { x: 722.0, y: 169.9 }, { x: 750.2, y: 154.0 }, { x: 811.2, y: 129.1 }, { x: 844.6, y: 119.2 }, { x: 879.1, y: 114.1 }, { x: 912.8, y: 116.3 }, { x: 944.7, y: 124.7 }, { x: 973.9, y: 137.5 }, { x: 999.0, y: 153.9 }, { x: 1019.0, y: 172.2 }, { x: 1033.0, y: 191.2 }, { x: 1040.0, y: 209.7 }] },
-      { id: 'rocks_obs_3', kind: 'poly', style: 'rock', points: [{ x: 969.4, y: 516.9 }, { x: 956.5, y: 534.5 }, { x: 945.7, y: 544.6 }, { x: 884.8, y: 569.7 }, { x: 986.3, y: 488.5 }] },
-      { id: 'rocks_obs_4', kind: 'poly', style: 'rock', points: [{ x: 884.8, y: 569.7 }, { x: 855.3, y: 587.6 }, { x: 805.3, y: 583.5 }, { x: 986.3, y: 488.5 }] },
-      { id: 'rocks_obs_5', kind: 'poly', style: 'rock', points: [{ x: 805.3, y: 583.5 }, { x: 759.4, y: 584.2 }, { x: 711.3, y: 575.4 }, { x: 672.4, y: 564.7 }, { x: 730.1, y: 474.1 }, { x: 740.3, y: 460.9 }, { x: 752.7, y: 448.8 }, { x: 769.5, y: 436.7 }, { x: 792.8, y: 423.3 }, { x: 824.1, y: 411.0 }, { x: 860.9, y: 403.9 }, { x: 899.8, y: 402.3 }, { x: 936.4, y: 406.5 }, { x: 967.3, y: 416.8 }, { x: 988.4, y: 433.6 }, { x: 996.2, y: 457.4 }, { x: 986.3, y: 488.5 }] },
+      { id: 'rocks_cliff_0', kind: 'poly', style: 'rock', points: [{ x: 38.0, y: 149.2 }, { x: 50.7, y: 169.9 }, { x: 77.4, y: 223.4 }, { x: 100.4, y: 285.4 }, { x: 118.7, y: 349.9 }, { x: 131.4, y: 410.2 }, { x: 137.4, y: 460.3 }, { x: 135.8, y: 493.7 }, { x: 107.6, y: 660.2 }, { x: -6.0, y: 726.0 }] },
+      { id: 'rocks_cliff_1', kind: 'poly', style: 'rock', points: [{ x: 141.9, y: 693.1 }, { x: 239.6, y: 676.4 }, { x: 404.3, y: 666.9 }, { x: 598.9, y: 659.4 }] },
+      { id: 'rocks_cliff_2', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: 726.0 }, { x: 141.9, y: 693.1 }, { x: 598.9, y: 659.4 }, { x: 797.4, y: 646.8 }, { x: 1286.0, y: 726.0 }] },
+      { id: 'rocks_cliff_3', kind: 'poly', style: 'rock', points: [{ x: 1189.8, y: 49.8 }, { x: 1164.8, y: 84.7 }, { x: 1135.4, y: 110.6 }, { x: 1110.3, y: 94.9 }] },
+      { id: 'rocks_cliff_4', kind: 'poly', style: 'rock', points: [{ x: 1189.8, y: 49.8 }, { x: 1110.3, y: 94.9 }, { x: 1083.3, y: 81.7 }] },
+      { id: 'rocks_cliff_5', kind: 'poly', style: 'rock', points: [{ x: 1189.8, y: 49.8 }, { x: 1083.3, y: 81.7 }, { x: 1040.8, y: 67.8 }] },
+      { id: 'rocks_cliff_6', kind: 'poly', style: 'rock', points: [{ x: 1189.8, y: 49.8 }, { x: 1040.8, y: 67.8 }, { x: 977.7, y: 55.4 }] },
+      { id: 'rocks_cliff_7', kind: 'poly', style: 'rock', points: [{ x: 1189.8, y: 49.8 }, { x: 977.7, y: 55.4 }, { x: 889.1, y: 47.1 }] },
+      { id: 'rocks_cliff_8', kind: 'poly', style: 'rock', points: [{ x: 1189.8, y: 49.8 }, { x: 889.1, y: 47.1 }, { x: 775.5, y: 45.3 }, { x: 1198.8, y: 41.2 }] },
+      { id: 'rocks_cliff_9', kind: 'poly', style: 'rock', points: [{ x: 615.4, y: 109.3 }, { x: 466.4, y: 220.3 }, { x: 90.8, y: 113.0 }] },
+      { id: 'rocks_cliff_10', kind: 'poly', style: 'rock', points: [{ x: 615.4, y: 109.3 }, { x: 90.8, y: 113.0 }, { x: 66.4, y: 109.1 }, { x: 647.7, y: 89.6 }] },
+      { id: 'rocks_cliff_11', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 38.6, y: 130.8 }, { x: 38.0, y: 149.2 }, { x: -6.0, y: 726.0 }] },
+      { id: 'rocks_cliff_12', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: 726.0 }, { x: 107.6, y: 660.2 }, { x: 109.7, y: 672.5 }] },
+      { id: 'rocks_cliff_13', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: 726.0 }, { x: 109.7, y: 672.5 }, { x: 116.4, y: 683.1 }] },
+      { id: 'rocks_cliff_14', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: 726.0 }, { x: 116.4, y: 683.1 }, { x: 129.5, y: 691.5 }] },
+      { id: 'rocks_cliff_15', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: 726.0 }, { x: 129.5, y: 691.5 }, { x: 141.9, y: 693.1 }] },
+      { id: 'rocks_cliff_16', kind: 'poly', style: 'rock', points: [{ x: 46.8, y: 117.8 }, { x: 38.6, y: 130.8 }, { x: -6.0, y: -6.0 }] },
+      { id: 'rocks_cliff_17', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 797.4, y: 646.8 }, { x: 977.9, y: 621.4 }] },
+      { id: 'rocks_cliff_18', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 977.9, y: 621.4 }, { x: 1119.5, y: 575.1 }] },
+      { id: 'rocks_cliff_19', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1119.5, y: 575.1 }, { x: 1190.5, y: 507.3 }] },
+      { id: 'rocks_cliff_20', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1190.5, y: 507.3 }, { x: 1198.8, y: 493.5 }] },
+      { id: 'rocks_cliff_21', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1198.8, y: 493.5 }, { x: 1218.7, y: 426.6 }] },
+      { id: 'rocks_cliff_22', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1218.7, y: 426.6 }, { x: 1234.1, y: 338.6 }] },
+      { id: 'rocks_cliff_23', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1234.1, y: 338.6 }, { x: 1242.7, y: 250.5 }] },
+      { id: 'rocks_cliff_24', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1242.7, y: 250.5 }, { x: 1246.8, y: 163.8 }] },
+      { id: 'rocks_cliff_25', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1246.8, y: 163.8 }, { x: 1247.8, y: 65.1 }, { x: 1286.0, y: -6.0 }] },
+      { id: 'rocks_cliff_26', kind: 'poly', style: 'rock', points: [{ x: 1210.3, y: 36.7 }, { x: 1198.8, y: 41.2 }, { x: 775.5, y: 45.3 }, { x: 1286.0, y: -6.0 }] },
+      { id: 'rocks_cliff_27', kind: 'poly', style: 'rock', points: [{ x: 684.2, y: 71.6 }, { x: 647.7, y: 89.6 }, { x: 66.4, y: 109.1 }] },
+      { id: 'rocks_cliff_28', kind: 'poly', style: 'rock', points: [{ x: 54.4, y: 112.4 }, { x: 46.8, y: 117.8 }, { x: -6.0, y: -6.0 }] },
+      { id: 'rocks_cliff_29', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: -6.0 }, { x: 1247.8, y: 65.1 }, { x: 1244.3, y: 53.2 }] },
+      { id: 'rocks_cliff_30', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: -6.0 }, { x: 1244.3, y: 53.2 }, { x: 1238.8, y: 45.7 }] },
+      { id: 'rocks_cliff_31', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: -6.0 }, { x: 1238.8, y: 45.7 }, { x: 1228.6, y: 38.8 }] },
+      { id: 'rocks_cliff_32', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: -6.0 }, { x: 1228.6, y: 38.8 }, { x: 1219.6, y: 36.4 }] },
+      { id: 'rocks_cliff_33', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: -6.0 }, { x: 1219.6, y: 36.4 }, { x: 1210.3, y: 36.7 }] },
+      { id: 'rocks_cliff_34', kind: 'poly', style: 'rock', points: [{ x: 724.2, y: 56.8 }, { x: 684.2, y: 71.6 }, { x: 66.4, y: 109.1 }] },
+      { id: 'rocks_cliff_35', kind: 'poly', style: 'rock', points: [{ x: 66.4, y: 109.1 }, { x: 54.4, y: 112.4 }, { x: -6.0, y: -6.0 }] },
+      { id: 'rocks_cliff_36', kind: 'poly', style: 'rock', points: [{ x: 66.4, y: 109.1 }, { x: -6.0, y: -6.0 }, { x: 1286.0, y: -6.0 }, { x: 775.5, y: 45.3 }] },
+      { id: 'rocks_cliff_37', kind: 'poly', style: 'rock', points: [{ x: 66.4, y: 109.1 }, { x: 775.5, y: 45.3 }, { x: 724.2, y: 56.8 }] },
+      { id: 'rocks_obs_0', kind: 'poly', style: 'rock', points: [{ x: 436.1, y: 390.1 }, { x: 448.7, y: 392.1 }, { x: 460.4, y: 396.4 }, { x: 472.2, y: 404.0 }, { x: 475.2, y: 431.1 }, { x: 472.9, y: 443.0 }, { x: 466.4, y: 454.5 }, { x: 454.1, y: 466.3 }, { x: 435.0, y: 478.8 }, { x: 370.2, y: 508.4 }, { x: 303.8, y: 497.5 }, { x: 236.4, y: 465.1 }, { x: 293.2, y: 411.8 }, { x: 385.0, y: 387.9 }] },
+      { id: 'rocks_obs_1', kind: 'poly', style: 'rock', points: [{ x: 293.2, y: 411.8 }, { x: 330.8, y: 380.1 }, { x: 385.0, y: 387.9 }] },
+      { id: 'rocks_obs_2', kind: 'poly', style: 'rock', points: [{ x: 1033.2, y: 206.8 }, { x: 1039.2, y: 222.7 }, { x: 1040.1, y: 236.5 }, { x: 1037.1, y: 247.8 }, { x: 1029.6, y: 257.6 }, { x: 1017.2, y: 266.8 }, { x: 974.7, y: 286.5 }, { x: 904.8, y: 314.1 }, { x: 819.6, y: 305.3 }, { x: 773.1, y: 298.1 }, { x: 714.5, y: 282.1 }, { x: 675.2, y: 268.9 }, { x: 697.1, y: 244.2 }, { x: 719.2, y: 222.8 }, { x: 741.8, y: 204.3 }, { x: 765.1, y: 188.4 }, { x: 789.4, y: 174.7 }, { x: 842.0, y: 153.2 }, { x: 870.8, y: 144.7 }, { x: 900.5, y: 140.3 }] },
+      { id: 'rocks_obs_3', kind: 'poly', style: 'rock', points: [{ x: 1033.2, y: 206.8 }, { x: 900.5, y: 140.3 }, { x: 929.6, y: 142.2 }, { x: 957.1, y: 149.4 }, { x: 982.2, y: 160.5 }, { x: 1003.9, y: 174.6 }, { x: 1021.1, y: 190.4 }] },
+      { id: 'rocks_obs_4', kind: 'poly', style: 'rock', points: [{ x: 975.3, y: 434.4 }, { x: 966.8, y: 461.2 }, { x: 952.2, y: 485.7 }, { x: 941.1, y: 500.9 }, { x: 931.8, y: 509.6 }, { x: 879.3, y: 531.2 }] },
+      { id: 'rocks_obs_5', kind: 'poly', style: 'rock', points: [{ x: 975.3, y: 434.4 }, { x: 879.3, y: 531.2 }, { x: 853.9, y: 546.7 }, { x: 810.8, y: 543.1 }] },
+      { id: 'rocks_obs_6', kind: 'poly', style: 'rock', points: [{ x: 975.3, y: 434.4 }, { x: 810.8, y: 543.1 }, { x: 771.2, y: 543.7 }, { x: 729.7, y: 536.1 }, { x: 696.2, y: 526.9 }, { x: 745.9, y: 448.8 }, { x: 754.7, y: 437.4 }, { x: 765.4, y: 427.0 }, { x: 779.9, y: 416.6 }, { x: 800.0, y: 405.0 }, { x: 827.0, y: 394.4 }, { x: 858.7, y: 388.3 }, { x: 892.2, y: 386.9 }, { x: 923.8, y: 390.5 }, { x: 950.4, y: 399.4 }, { x: 968.6, y: 413.9 }] },
     ],
   },
   big_block: {
@@ -726,6 +1137,175 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { id: 'edgy_obs_8', kind: 'poly', style: 'rock', points: [{ x: 876.4, y: 337.1 }, { x: 947.3, y: 282.5 }, { x: 1111.8, y: 356.3 }] },
     ],
   },
+  octagon: buildPolygonTankMap({
+    id: 'octagon',
+    name: 'Octagon',
+    description: 'Chamfered octagonal arena with angled inner deflection bumpers.',
+    theme: 'desert',
+    spawns: [
+      { x: 215, y: 170, angle: Math.PI / 4 },
+      { x: 1065, y: 170, angle: (3 * Math.PI) / 4 },
+      { x: 215, y: 550, angle: -Math.PI / 4 },
+      { x: 1065, y: 550, angle: (-3 * Math.PI) / 4 },
+    ],
+    staticPolygons: [
+      ...makeCornerWedges(220),
+      makeOrientedRect(410, 225, 155, 26, -45),
+      makeOrientedRect(870, 225, 155, 26, 45),
+      makeOrientedRect(410, 495, 155, 26, 45),
+      makeOrientedRect(870, 495, 155, 26, -45),
+    ],
+  }),
+  prism_pillars: buildPolygonTankMap({
+    id: 'prism_pillars',
+    name: 'Prism Pillars',
+    description: 'Twin diamond monoliths flanked by six angled prism deflectors.',
+    theme: 'desert',
+    spawns: [
+      { x: 165, y: 165, angle: Math.PI / 4 },
+      { x: 1115, y: 165, angle: (3 * Math.PI) / 4 },
+      { x: 165, y: 555, angle: -Math.PI / 4 },
+      { x: 1115, y: 555, angle: (-3 * Math.PI) / 4 },
+    ],
+    staticPolygons: [
+      ...makeCornerWedges(140),
+      makeDiamond(490, 360, 46, 86),
+      makeDiamond(790, 360, 46, 86),
+      makeTriangle(350, 185, 50, 25),
+      makeTriangle(350, 535, 50, -25),
+      makeTriangle(930, 185, 50, 155),
+      makeTriangle(930, 535, 50, -155),
+      makeTriangle(255, 360, 46, 0),
+      makeTriangle(1025, 360, 46, 180),
+    ],
+  }),
+  prism_ring: buildPolygonTankMap({
+    id: 'prism_ring',
+    name: 'Prism Ring',
+    description: 'Open central clearing ringed by ten angled ricochet triangles.',
+    theme: 'desert',
+    spawns: [
+      { x: 110, y: 105, angle: Math.PI / 4 },
+      { x: 1170, y: 105, angle: (3 * Math.PI) / 4 },
+      { x: 110, y: 615, angle: -Math.PI / 4 },
+      { x: 1170, y: 615, angle: (-3 * Math.PI) / 4 },
+    ],
+    staticPolygons: Array.from({ length: 10 }, (_, i) => {
+      const theta = (i * Math.PI * 2) / 10;
+      const cx = 640 + Math.cos(theta) * 375;
+      const cy = 360 + Math.sin(theta) * 205;
+      const rotDeg = (theta * 180) / Math.PI + 180 + (i % 2 === 0 ? 15 : -15);
+      return makeTriangle(cx, cy, 42, rotDeg);
+    }),
+  }),
+  x_cutter: buildPolygonTankMap({
+    id: 'x_cutter',
+    name: 'X-Cutter',
+    description: 'Four inward-pointing chevrons carving a high-speed X-shaped channel.',
+    theme: 'desert',
+    spawns: [
+      { x: 115, y: 110, angle: Math.PI / 4 },
+      { x: 1165, y: 110, angle: (3 * Math.PI) / 4 },
+      { x: 115, y: 610, angle: -Math.PI / 4 },
+      { x: 1165, y: 610, angle: (-3 * Math.PI) / 4 },
+    ],
+    staticPolygons: [
+      ...makeChevronPair(640, 272, 90, 150, 38),
+      ...makeChevronPair(640, 448, -90, 150, 38),
+      ...makeChevronPair(552, 360, 0, 150, 38),
+      ...makeChevronPair(728, 360, 180, 150, 38),
+    ],
+  }),
+  corner_chutes: buildPolygonTankMap({
+    id: 'corner_chutes',
+    name: 'Corner Chutes',
+    description: 'Corner wedge chutes surrounding a continuously spinning center X-spinner.',
+    theme: 'desert',
+    spawns: [
+      { x: 205, y: 155, angle: Math.PI / 4 },
+      { x: 1075, y: 155, angle: (3 * Math.PI) / 4 },
+      { x: 205, y: 565, angle: -Math.PI / 4 },
+      { x: 1075, y: 565, angle: (-3 * Math.PI) / 4 },
+    ],
+    staticPolygons: [...makeCornerWedges(160)],
+    rotators: [
+      {
+        id: 'center_spinner_x',
+        pivot: { x: 640, y: 360 },
+        angularSpeed: 0.65,
+        initialAngle: Math.PI / 4,
+        localPolygons: [
+          makeOrientedRect(0, 0, 275, 34, 0),
+          makeOrientedRect(0, 0, 275, 34, 90),
+        ],
+      },
+    ],
+  }),
+  slant_alley: buildPolygonTankMap({
+    id: 'slant_alley',
+    name: 'Slant Alley',
+    description: 'Diagonal slate maze with cycling shortcut gates that telegraph and open.',
+    theme: 'slate',
+    spawns: [
+      { x: 95, y: 95, angle: Math.PI / 4 },
+      { x: 1185, y: 95, angle: (3 * Math.PI) / 4 },
+      { x: 95, y: 625, angle: -Math.PI / 4 },
+      { x: 1185, y: 625, angle: (-3 * Math.PI) / 4 },
+    ],
+    staticPolygons: slantAlleyData.staticPolygons,
+    shortcutGates: slantAlleyData.shortcutGates,
+    shortcutConfig: {
+      concurrentOpen: 2,
+      openingTelegraphMs: 700,
+      openDurationMs: 4500,
+      closingWarningMs: 1300,
+      cooldownBetweenCyclesMs: 2200,
+    },
+  }),
+  hourglass: buildPolygonTankMap({
+    id: 'hourglass',
+    name: 'Hourglass',
+    description: 'Opposing slate wedges pinching the arena into a tense central choke.',
+    theme: 'slate',
+    spawns: [
+      { x: 110, y: 105, angle: Math.PI / 4 },
+      { x: 1170, y: 105, angle: (3 * Math.PI) / 4 },
+      { x: 110, y: 615, angle: -Math.PI / 4 },
+      { x: 1170, y: 615, angle: (-3 * Math.PI) / 4 },
+    ],
+    staticPolygons: [
+      ensureClockwise([
+        { x: 520, y: TANK_ARENA_BORDER_T },
+        { x: 760, y: TANK_ARENA_BORDER_T },
+        { x: 640, y: 215 },
+      ]),
+      ensureClockwise([
+        { x: 640, y: 505 },
+        { x: 760, y: TANK_ARENA_BORDER_H - TANK_ARENA_BORDER_T },
+        { x: 520, y: TANK_ARENA_BORDER_H - TANK_ARENA_BORDER_T },
+      ]),
+      ensureClockwise([
+        { x: TANK_ARENA_BORDER_T, y: 245 },
+        { x: 170, y: 360 },
+        { x: TANK_ARENA_BORDER_T, y: 475 },
+      ]),
+      ensureClockwise([
+        { x: TANK_ARENA_BORDER_W - TANK_ARENA_BORDER_T, y: 245 },
+        { x: TANK_ARENA_BORDER_W - TANK_ARENA_BORDER_T, y: 475 },
+        { x: 1110, y: 360 },
+      ]),
+      ensureClockwise([
+        { x: 285, y: 225 },
+        { x: 495, y: 360 },
+        { x: 285, y: 495 },
+      ]),
+      ensureClockwise([
+        { x: 995, y: 225 },
+        { x: 995, y: 495 },
+        { x: 785, y: 360 },
+      ]),
+    ],
+  }),
 };
 
 export interface TrackSample {

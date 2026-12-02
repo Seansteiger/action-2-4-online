@@ -10,6 +10,7 @@ import {
   type RaceTrackId,
   type SoccerGoalSize,
   type TankMapId,
+  type TankMapTheme,
   type TankVisualObstacle,
   type Vec2,
 } from '@action24/shared';
@@ -32,6 +33,7 @@ function makeOffscreen(w: number, h: number): HTMLCanvasElement | null {
 
 export class TextureAtlas {
   public readonly sandPattern: CanvasPattern | null;
+  public readonly slateFloorPattern: CanvasPattern | null;
   public readonly concretePattern: CanvasPattern | null;
   public readonly rockPattern: CanvasPattern | null;
   public readonly woodPattern: CanvasPattern | null;
@@ -44,11 +46,99 @@ export class TextureAtlas {
 
   constructor(ctx: CanvasRenderingContext2D) {
     this.sandPattern = this.buildSandPattern(ctx);
+    this.slateFloorPattern = this.buildSlatePattern(ctx);
     this.concretePattern = this.buildConcretePattern(ctx);
     this.rockPattern = this.buildRockPattern(ctx);
     this.woodPattern = this.buildWoodPattern(ctx);
     this.grassPattern = this.buildGrassPattern(ctx);
     this.asphaltPattern = this.buildAsphaltPattern(ctx);
+  }
+
+  private buildSlatePattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
+    const size = 256;
+    const c = makeOffscreen(size, size);
+    if (!c) return null;
+    const pctx = c.getContext('2d');
+    if (!pctx) return null;
+
+    // Cool industrial slate tabletop floor (#868F9B)
+    pctx.fillStyle = '#868F9B';
+    pctx.fillRect(0, 0, size, size);
+
+    const rng = createSeededRng(18457);
+    const wrapOffsets = [-size, 0, size] as const;
+
+    // Faint toroidally wrapped stone weathering & mineral mottling
+    for (let i = 0; i < 42; i++) {
+      const cx = rng() * size;
+      const cy = rng() * size;
+      const rad = 16 + rng() * 32;
+      const dark = rng() > 0.48;
+      const alpha = 0.045 + rng() * 0.05;
+
+      for (const dx of wrapOffsets) {
+        const wx = cx + dx;
+        if (wx + rad < 0 || wx - rad > size) continue;
+        for (const dy of wrapOffsets) {
+          const wy = cy + dy;
+          if (wy + rad < 0 || wy - rad > size) continue;
+          const g = pctx.createRadialGradient(wx, wy, 1, wx, wy, rad);
+          g.addColorStop(
+            0,
+            dark ? `rgba(45, 55, 72, ${alpha.toFixed(3)})` : `rgba(226, 232, 240, ${alpha.toFixed(3)})`
+          );
+          g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          pctx.fillStyle = g;
+          pctx.beginPath();
+          pctx.arc(wx, wy, rad, 0, Math.PI * 2);
+          pctx.fill();
+        }
+      }
+    }
+
+    // Fine stone grain wrapped across tile boundaries
+    for (let i = 0; i < 3600; i++) {
+      const x = rng() * size;
+      const y = rng() * size;
+      const r = 0.7 + rng() * 1.5;
+      pctx.fillStyle =
+        rng() > 0.5 ? 'rgba(51, 65, 85, 0.14)' : 'rgba(226, 232, 240, 0.15)';
+      pctx.fillRect(x, y, r, r);
+      if (x + r > size) pctx.fillRect(x - size, y, r, r);
+      if (y + r > size) pctx.fillRect(x, y - size, r, r);
+      if (x + r > size && y + r > size) pctx.fillRect(x - size, y - size, r, r);
+    }
+
+    // Subtle architectural slate floor grid seams (64px tiles)
+    const tile = 64;
+    pctx.lineWidth = 1;
+    for (let pos = 0; pos < size; pos += tile) {
+      pctx.strokeStyle = 'rgba(45, 55, 72, 0.17)';
+      pctx.beginPath();
+      pctx.moveTo(pos + 0.5, 0);
+      pctx.lineTo(pos + 0.5, size);
+      pctx.moveTo(0, pos + 0.5);
+      pctx.lineTo(size, pos + 0.5);
+      pctx.stroke();
+
+      pctx.strokeStyle = 'rgba(226, 232, 240, 0.11)';
+      pctx.beginPath();
+      pctx.moveTo(pos + 1.5, 0);
+      pctx.lineTo(pos + 1.5, size);
+      pctx.moveTo(0, pos + 1.5);
+      pctx.lineTo(size, pos + 1.5);
+      pctx.stroke();
+    }
+
+    // Subtle intersection joint dots
+    pctx.fillStyle = 'rgba(30, 41, 59, 0.18)';
+    for (let gx = 0; gx < size; gx += tile) {
+      for (let gy = 0; gy < size; gy += tile) {
+        pctx.fillRect(gx - 1, gy - 1, 2.5, 2.5);
+      }
+    }
+
+    return ctx.createPattern(c, 'repeat');
   }
 
   private buildSandPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
@@ -367,11 +457,15 @@ export class TextureAtlas {
     const bctx = c.getContext('2d');
     if (!bctx) return null;
 
-    const sandFill = this.sandPattern ?? '#C0B485';
+    const theme: TankMapTheme = TANK_MAPS[mapId]?.theme ?? 'desert';
+    const isSlate = theme === 'slate';
+    const baseFill = isSlate
+      ? (this.slateFloorPattern ?? '#868F9B')
+      : (this.sandPattern ?? '#C0B485');
     const grassFill = this.grassPattern ?? '#5D8A33';
 
-    // Base khaki desert ground ('19_1024x1024.png') across arena
-    bctx.fillStyle = sandFill;
+    // Base desert earth or cool industrial slate floor across arena
+    bctx.fillStyle = baseFill;
     bctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
 
     // Paint exact APK feathered grass pockets from TANK_MAPS
@@ -380,27 +474,38 @@ export class TextureAtlas {
       this.paintFeatheredPolygonZones(bctx, grassFill, zones, 'rgba(34, 92, 24, 0.08)');
     }
 
-    // Subtle seeded pebbles & natural earth variation
+    // Subtle seeded pebbles & natural surface variation
     const rng = createSeededRng(mapId.length * 919 + mapId.charCodeAt(0) * 37);
     for (let i = 0; i < 36; i++) {
       const rx = 50 + rng() * (ARENA_WIDTH - 100);
       const ry = 50 + rng() * (ARENA_HEIGHT - 100);
       const rad = 24 + rng() * 52;
       const g = bctx.createRadialGradient(rx, ry, 3, rx, ry, rad);
-      g.addColorStop(0, rng() > 0.5 ? 'rgba(92, 74, 48, 0.08)' : 'rgba(255, 248, 230, 0.08)');
-      g.addColorStop(1, 'rgba(92, 74, 48, 0)');
+      if (isSlate) {
+        g.addColorStop(0, rng() > 0.5 ? 'rgba(51, 65, 85, 0.07)' : 'rgba(226, 232, 240, 0.07)');
+        g.addColorStop(1, 'rgba(51, 65, 85, 0)');
+      } else {
+        g.addColorStop(0, rng() > 0.5 ? 'rgba(92, 74, 48, 0.08)' : 'rgba(255, 248, 230, 0.08)');
+        g.addColorStop(1, 'rgba(92, 74, 48, 0)');
+      }
       bctx.fillStyle = g;
       bctx.beginPath();
       bctx.arc(rx, ry, rad, 0, Math.PI * 2);
       bctx.fill();
     }
 
-    // Scatter small natural pebble specks
+    // Scatter small natural pebble / stone dust specks
     for (let i = 0; i < 55; i++) {
       const px = 40 + rng() * (ARENA_WIDTH - 80);
       const py = 40 + rng() * (ARENA_HEIGHT - 80);
       const pr = 1.4 + rng() * 2.2;
-      bctx.fillStyle = rng() > 0.45 ? 'rgba(82, 72, 58, 0.22)' : 'rgba(130, 118, 98, 0.24)';
+      bctx.fillStyle = isSlate
+        ? rng() > 0.45
+          ? 'rgba(55, 65, 81, 0.20)'
+          : 'rgba(148, 163, 184, 0.22)'
+        : rng() > 0.45
+          ? 'rgba(82, 72, 58, 0.22)'
+          : 'rgba(130, 118, 98, 0.24)';
       bctx.beginPath();
       bctx.ellipse(px, py, pr * 1.3, pr, rng() * Math.PI, 0, Math.PI * 2);
       bctx.fill();
@@ -416,7 +521,7 @@ export class TextureAtlas {
       ARENA_WIDTH * 0.68
     );
     vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    vig.addColorStop(1, 'rgba(30, 22, 12, 0.22)');
+    vig.addColorStop(1, isSlate ? 'rgba(15, 23, 42, 0.22)' : 'rgba(30, 22, 12, 0.22)');
     bctx.fillStyle = vig;
     bctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
 
@@ -709,7 +814,8 @@ export class TextureAtlas {
     ctx: CanvasRenderingContext2D,
     mode: GameModeId,
     canvasW: number,
-    canvasH: number
+    canvasH: number,
+    tankTheme?: TankMapTheme
   ): void {
     let minX = -ARENA_WIDTH;
     let minY = -ARENA_HEIGHT;
@@ -736,7 +842,10 @@ export class TextureAtlas {
 
     ctx.save();
     if (mode === 'tank') {
-      ctx.fillStyle = this.rockPattern ?? '#6E675E';
+      ctx.fillStyle =
+        tankTheme === 'slate'
+          ? (this.concretePattern ?? '#6B7280')
+          : (this.rockPattern ?? '#6E675E');
       ctx.fillRect(minX, minY, w, h);
     } else if (mode === 'soccer') {
       ctx.fillStyle = this.woodPattern ?? '#7C5230';

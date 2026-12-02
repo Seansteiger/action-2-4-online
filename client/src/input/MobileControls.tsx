@@ -7,8 +7,9 @@ import {
   useRef,
   useState,
 } from 'react';
-import { type GameModeId, PLAYER_COLORS } from '@action24/shared';
+import { type GameModeId, PLAYER_COLORS, type TankEmoteId } from '@action24/shared';
 import { inputManager } from './InputManager';
+import { EmoteIcon, TANK_EMOTE_BY_ID, TANK_EMOTE_LIST } from './emoteMeta';
 import {
   CONTROL_OPACITY_MAX,
   CONTROL_OPACITY_MIN,
@@ -22,12 +23,12 @@ import {
   type ControlButtonStyle,
   type ControlGroupId,
   type ControlPosition,
-  DEFAULT_CONTROL_LAYOUT,
-  MIRROR_CONTROL_LAYOUT,
   type MobileControlLayout,
+  type QuickEmoteGroupId,
   VALID_CONTROL_STYLES,
   clampControlNumber,
   loadControlLayout,
+  mirrorControlLayout,
   resetControlLayout,
   saveControlLayout,
   subscribeControlLayout,
@@ -38,6 +39,7 @@ export type {
   ControlGroupId,
   ControlPosition,
   MobileControlLayout,
+  QuickEmoteGroupId,
 } from './controlLayout';
 
 export interface MobileControlsProps {
@@ -48,7 +50,18 @@ export interface MobileControlsProps {
   isCustomizing?: boolean;
   previewMode?: boolean;
   paused?: boolean;
+  canEmote?: boolean;
+  onTriggerEmote?: (emote: TankEmoteId) => void;
   onCloseCustomize?: () => void;
+}
+
+const EMOTE_COOLDOWN_MS = 1000;
+
+function parseQuickEmoteGroup(group: ControlGroupId): TankEmoteId | null {
+  if (group.startsWith('emote_')) {
+    return group.slice(6) as TankEmoteId;
+  }
+  return null;
 }
 
 function detectTouchDevice(): boolean {
@@ -412,6 +425,26 @@ function SteerArrowIcon({
   );
 }
 
+function EmoteMenuIcon({ color }: { color: string }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color}
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="w-5 h-5"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8.5 14.5s1.3 1.8 3.5 1.8 3.5-1.8 3.5-1.8" />
+      <line x1="9" x2="9.01" y1="9.5" y2="9.5" strokeWidth="2.4" />
+      <line x1="15" x2="15.01" y1="9.5" y2="9.5" strokeWidth="2.4" />
+    </svg>
+  );
+}
+
 function PreviewTankSilhouette({ color }: { color: string }): JSX.Element {
   return (
     <svg
@@ -501,12 +534,23 @@ export function MobileControls({
   isCustomizing = false,
   previewMode = false,
   paused = false,
+  canEmote = false,
+  onTriggerEmote,
   onCloseCustomize,
 }: MobileControlsProps): JSX.Element | null {
   const safeAreaContainerRef = useRef<HTMLDivElement | null>(null);
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(detectTouchDevice);
   const [layout, setLayout] = useState<MobileControlLayout>(loadControlLayout);
   const [activeGroup, setActiveGroup] = useState<ControlGroupId>('rotate');
+
+  // Emote menu & quick-tap celebration state
+  const [emoteOpen, setEmoteOpen] = useState<boolean>(false);
+  const [emoteCooldownProgress, setEmoteCooldownProgress] = useState<number>(1);
+  const [pressedQuickEmote, setPressedQuickEmote] = useState<TankEmoteId | null>(null);
+  const lastEmoteAtRef = useRef<number>(0);
+  const emoteCooldownRafRef = useRef<number | null>(null);
+  const emotePressTimerRef = useRef<number | null>(null);
+  const emoteMenuClusterRef = useRef<HTMLDivElement | null>(null);
 
   // Tank split-hand active state
   const [rotateDir, setRotateDir] = useState<HorizontalPairState>({ left: false, right: false });
@@ -546,8 +590,15 @@ export function MobileControls({
   } | null>(null);
 
   const customizing = isCustomizing || previewMode;
-  const showTankClusters = previewMode || mode === 'tank';
-  const showRaceClusters = !previewMode && mode === 'race';
+  const showDrivingClusters =
+    (isTouchDevice || forceShow || customizing) && (previewMode || mode !== 'soccer');
+  const showTankClusters = showDrivingClusters && (previewMode || mode === 'tank');
+  const showRaceClusters = showDrivingClusters && !previewMode && mode === 'race';
+  const showEmoteClusters =
+    mode === 'tank' &&
+    (customizing ||
+      (Boolean(canEmote) && (layout.showEmoteMenuButton || layout.quickEmotes.length > 0)));
+  const showEmoteCustomizer = customizing && mode === 'tank';
 
   useEffect(() => {
     setIsTouchDevice(detectTouchDevice());
@@ -559,12 +610,107 @@ export function MobileControls({
     });
   }, []);
 
-  // Ensure activeGroup stays valid when customizing Race mode (only rotate/Steer and shoot/Boost exist)
+  // Ensure activeGroup stays valid across modes and toggled emote buttons
   useEffect(() => {
     if (showRaceClusters && activeGroup === 'drive') {
       setActiveGroup('rotate');
+      return;
     }
-  }, [showRaceClusters, activeGroup]);
+    const quickId = parseQuickEmoteGroup(activeGroup);
+    if (mode !== 'tank' && (activeGroup === 'emote' || quickId !== null)) {
+      setActiveGroup('rotate');
+      return;
+    }
+    if (activeGroup === 'emote' && !layout.showEmoteMenuButton) {
+      setActiveGroup('rotate');
+      return;
+    }
+    if (quickId !== null && !layout.quickEmotes.includes(quickId)) {
+      setActiveGroup('rotate');
+    }
+  }, [showRaceClusters, mode, activeGroup, layout.showEmoteMenuButton, layout.quickEmotes]);
+
+  // Close emote popover automatically on mode change, pause, customize, or !canEmote
+  useEffect(() => {
+    if (customizing || paused || !canEmote || mode !== 'tank' || !layout.showEmoteMenuButton) {
+      setEmoteOpen(false);
+    }
+  }, [customizing, paused, canEmote, mode, layout.showEmoteMenuButton]);
+
+  // Close emote popover on outside pointerdown or Escape
+  useEffect(() => {
+    if (!emoteOpen) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (
+        emoteMenuClusterRef.current &&
+        !emoteMenuClusterRef.current.contains(e.target as Node)
+      ) {
+        setEmoteOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEmoteOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handleOutsidePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutsidePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [emoteOpen]);
+
+  // Clean up emote cooldown rAF & press feedback timer on unmount
+  useEffect(() => {
+    return () => {
+      if (emoteCooldownRafRef.current !== null) {
+        window.cancelAnimationFrame(emoteCooldownRafRef.current);
+      }
+      if (emotePressTimerRef.current !== null) {
+        window.clearTimeout(emotePressTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerEmote = useCallback(
+    (emoteId: TankEmoteId): boolean => {
+      if (customizing || paused || !canEmote || !onTriggerEmote) return false;
+      const now = performance.now();
+      if (now - lastEmoteAtRef.current < EMOTE_COOLDOWN_MS) {
+        return false;
+      }
+      lastEmoteAtRef.current = now;
+      setEmoteCooldownProgress(0);
+      setPressedQuickEmote(emoteId);
+      onTriggerEmote(emoteId);
+
+      if (emotePressTimerRef.current !== null) {
+        window.clearTimeout(emotePressTimerRef.current);
+      }
+      emotePressTimerRef.current = window.setTimeout(() => {
+        emotePressTimerRef.current = null;
+        setPressedQuickEmote(null);
+      }, 180);
+
+      if (emoteCooldownRafRef.current !== null) {
+        window.cancelAnimationFrame(emoteCooldownRafRef.current);
+      }
+      const tickCooldown = () => {
+        const elapsed = performance.now() - lastEmoteAtRef.current;
+        const progress = Math.min(1, elapsed / EMOTE_COOLDOWN_MS);
+        setEmoteCooldownProgress(progress);
+        if (progress < 1) {
+          emoteCooldownRafRef.current = window.requestAnimationFrame(tickCooldown);
+        } else {
+          emoteCooldownRafRef.current = null;
+        }
+      };
+      emoteCooldownRafRef.current = window.requestAnimationFrame(tickCooldown);
+      return true;
+    },
+    [customizing, paused, canEmote, onTriggerEmote]
+  );
 
   const updateLayout = useCallback(
     (updater: (prev: MobileControlLayout) => MobileControlLayout) => {
@@ -853,14 +999,13 @@ export function MobileControls({
 
   // --- Customization Drag-to-Move ---
   const getGroupPosition = (current: MobileControlLayout, target: ControlGroupId): ControlPosition => {
-    switch (target) {
-      case 'rotate':
-        return current.rotatePos;
-      case 'drive':
-        return current.drivePos;
-      case 'shoot':
-        return current.shootPos;
-    }
+    if (target === 'rotate') return current.rotatePos;
+    if (target === 'drive') return current.drivePos;
+    if (target === 'shoot') return current.shootPos;
+    if (target === 'emote') return current.emotePos;
+    const quickId = parseQuickEmoteGroup(target);
+    if (quickId) return current.quickEmotePositions[quickId];
+    return current.rotatePos;
   };
 
   const startDrag = (target: ControlGroupId) => (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -900,7 +1045,19 @@ export function MobileControls({
     updateLayout((prev) => {
       if (drag.target === 'rotate') return { ...prev, rotatePos: nextPos };
       if (drag.target === 'drive') return { ...prev, drivePos: nextPos };
-      return { ...prev, shootPos: nextPos };
+      if (drag.target === 'shoot') return { ...prev, shootPos: nextPos };
+      if (drag.target === 'emote') return { ...prev, emotePos: nextPos };
+      const quickId = parseQuickEmoteGroup(drag.target);
+      if (quickId) {
+        return {
+          ...prev,
+          quickEmotePositions: {
+            ...prev.quickEmotePositions,
+            [quickId]: nextPos,
+          },
+        };
+      }
+      return prev;
     });
   };
 
@@ -924,19 +1081,10 @@ export function MobileControls({
   }, []);
 
   const handleSwapSides = useCallback(() => {
-    updateLayout((prev) => {
-      const isMirrored = prev.rotatePos.xPct > 50;
-      const targetPreset = isMirrored ? DEFAULT_CONTROL_LAYOUT : MIRROR_CONTROL_LAYOUT;
-      return {
-        ...prev,
-        rotatePos: { ...targetPreset.rotatePos },
-        drivePos: { ...targetPreset.drivePos },
-        shootPos: { ...targetPreset.shootPos },
-      };
-    });
+    updateLayout((prev) => mirrorControlLayout(prev));
   }, [updateLayout]);
 
-  if ((!isTouchDevice && !forceShow && !customizing) || (!previewMode && mode === 'soccer')) {
+  if (!showDrivingClusters && !showEmoteClusters) {
     return null;
   }
 
@@ -946,6 +1094,11 @@ export function MobileControls({
   const ringRadius = 38;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringDashOffset = ringCircumference * (1 - clampedReload);
+
+  const isEmoteCoolingDown = emoteCooldownProgress < 0.999;
+  const quickRingRadius = 26;
+  const quickRingCircumference = 2 * Math.PI * quickRingRadius;
+  const quickRingDashOffset = quickRingCircumference * (1 - emoteCooldownProgress);
 
   const rotateClusterStyle: CSSProperties = {
     position: 'absolute',
@@ -968,6 +1121,14 @@ export function MobileControls({
     left: `${layout.shootPos.xPct}%`,
     top: `${layout.shootPos.yPct}%`,
     transform: `translate(-50%, -50%) scale(${layout.shootScale})`,
+    opacity: layout.opacity,
+  };
+
+  const emoteClusterStyle: CSSProperties = {
+    position: 'absolute',
+    left: `${layout.emotePos.xPct}%`,
+    top: `${layout.emotePos.yPct}%`,
+    transform: `translate(-50%, -50%) scale(${layout.emoteScale})`,
     opacity: layout.opacity,
   };
 
@@ -997,12 +1158,20 @@ export function MobileControls({
     );
   };
 
+  const activeQuickId = parseQuickEmoteGroup(activeGroup);
+
   const activeScale =
     activeGroup === 'rotate'
       ? layout.rotateScale
       : activeGroup === 'drive'
         ? layout.driveScale
-        : layout.shootScale;
+        : activeGroup === 'shoot'
+          ? layout.shootScale
+          : activeGroup === 'emote'
+            ? layout.emoteScale
+            : activeQuickId
+              ? layout.quickEmoteScales[activeQuickId]
+              : layout.rotateScale;
 
   const activeLabel =
     showRaceClusters && activeGroup === 'rotate'
@@ -1013,7 +1182,13 @@ export function MobileControls({
           ? 'Rotate'
           : activeGroup === 'drive'
             ? 'Drive'
-            : 'Shoot';
+            : activeGroup === 'shoot'
+              ? 'Shoot'
+              : activeGroup === 'emote'
+                ? 'Emote'
+                : activeQuickId
+                  ? TANK_EMOTE_BY_ID[activeQuickId].shortLabel
+                  : 'Rotate';
 
   const clusterPills: Array<{ id: ControlGroupId; label: string }> = showRaceClusters
     ? [
@@ -1024,6 +1199,15 @@ export function MobileControls({
         { id: 'rotate', label: 'Rotate' },
         { id: 'drive', label: 'Drive' },
         { id: 'shoot', label: 'Shoot' },
+        ...(showEmoteCustomizer && layout.showEmoteMenuButton
+          ? [{ id: 'emote' as ControlGroupId, label: 'Emote' }]
+          : []),
+        ...(showEmoteCustomizer
+          ? layout.quickEmotes.map((emoteId) => ({
+              id: `emote_${emoteId}` as ControlGroupId,
+              label: TANK_EMOTE_BY_ID[emoteId].shortLabel,
+            }))
+          : []),
       ];
 
   const isMirrored = layout.rotatePos.xPct > 50;
@@ -1065,12 +1249,12 @@ export function MobileControls({
         <div
           onPointerDown={(e) => e.stopPropagation()}
           style={{ top: 'max(0.5rem, env(safe-area-inset-top))' }}
-          className="pointer-events-auto touch-auto select-none fixed left-1/2 -translate-x-1/2 w-[min(95vw,470px)] max-h-[44dvh] overflow-y-auto rounded-[18px] border border-stone-500/35 bg-[#181614]/94 p-2 text-stone-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_10px_28px_rgba(0,0,0,0.5)] backdrop-blur-md"
+          className="pointer-events-auto touch-auto select-none fixed left-1/2 -translate-x-1/2 w-[min(95vw,480px)] max-h-[48dvh] overflow-y-auto rounded-[18px] border border-stone-500/35 bg-[#181614]/94 p-2 text-stone-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_10px_28px_rgba(0,0,0,0.5)] backdrop-blur-md"
         >
           {/* Row 1: Title + Actions */}
           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/10">
             <h2 className="text-xs sm:text-sm font-bold text-stone-100 tracking-tight leading-none">
-              Controls
+              Controls{showEmoteCustomizer ? ' & Emotes' : ''}
             </h2>
             <div className="flex items-center gap-1.5">
               <button
@@ -1132,7 +1316,7 @@ export function MobileControls({
             <div
               role="group"
               aria-label="Selected Control"
-              className="flex items-center gap-0.5 rounded-[10px] border border-white/10 bg-stone-950/60 p-1"
+              className="flex flex-wrap items-center gap-0.5 rounded-[10px] border border-white/10 bg-stone-950/60 p-1"
             >
               {clusterPills.map((pill) => {
                 const active = activeGroup === pill.id;
@@ -1142,7 +1326,7 @@ export function MobileControls({
                     type="button"
                     onClick={() => setActiveGroup(pill.id)}
                     aria-pressed={active}
-                    className={`rounded-[6px] px-2.5 py-1 text-[11px] font-semibold transition-[transform,background-color,color] duration-150 ease-out active:scale-[0.98] cursor-pointer ${
+                    className={`rounded-[6px] px-2 py-1 text-[11px] font-semibold transition-[transform,background-color,color] duration-150 ease-out active:scale-[0.98] cursor-pointer ${
                       active
                         ? 'bg-amber-500 text-stone-950'
                         : 'text-stone-300 hover:bg-white/10 hover:text-white'
@@ -1179,7 +1363,19 @@ export function MobileControls({
                   updateLayout((prev) => {
                     if (activeGroup === 'rotate') return { ...prev, rotateScale: nextScale };
                     if (activeGroup === 'drive') return { ...prev, driveScale: nextScale };
-                    return { ...prev, shootScale: nextScale };
+                    if (activeGroup === 'shoot') return { ...prev, shootScale: nextScale };
+                    if (activeGroup === 'emote') return { ...prev, emoteScale: nextScale };
+                    const quickId = parseQuickEmoteGroup(activeGroup);
+                    if (quickId) {
+                      return {
+                        ...prev,
+                        quickEmoteScales: {
+                          ...prev.quickEmoteScales,
+                          [quickId]: nextScale,
+                        },
+                      };
+                    }
+                    return prev;
                   });
                 }}
                 className="h-4 w-full accent-amber-500 cursor-pointer touch-auto"
@@ -1214,6 +1410,76 @@ export function MobileControls({
               />
             </label>
           </div>
+
+          {/* Row 4: Main Screen Emotes Toggle Strip (Tank Mode / Tank Preview) */}
+          {showEmoteCustomizer && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-1.5">
+              <span className="text-[10px] font-bold tracking-wide text-stone-400 uppercase mr-0.5">
+                Main Screen Emotes
+              </span>
+
+              <button
+                type="button"
+                aria-pressed={layout.showEmoteMenuButton}
+                onClick={() => {
+                  const nextEnabled = !layout.showEmoteMenuButton;
+                  updateLayout((prev) => ({
+                    ...prev,
+                    showEmoteMenuButton: !prev.showEmoteMenuButton,
+                  }));
+                  if (nextEnabled) {
+                    setActiveGroup('emote');
+                  } else if (activeGroup === 'emote') {
+                    setActiveGroup('rotate');
+                  }
+                }}
+                className={`inline-flex items-center gap-1 rounded-[8px] border px-2 py-1 text-[11px] font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-out active:scale-[0.98] cursor-pointer ${
+                  layout.showEmoteMenuButton
+                    ? 'border-amber-500/70 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                    : 'border-white/15 bg-white/5 text-stone-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <span>Emote Menu</span>
+              </button>
+
+              {TANK_EMOTE_LIST.map((emoteMeta) => {
+                const pinned = layout.quickEmotes.includes(emoteMeta.id);
+                const groupId: QuickEmoteGroupId = `emote_${emoteMeta.id}`;
+                return (
+                  <button
+                    key={emoteMeta.id}
+                    type="button"
+                    aria-pressed={pinned}
+                    onClick={() => {
+                      const nextPinned = !pinned;
+                      updateLayout((prev) => {
+                        const exists = prev.quickEmotes.includes(emoteMeta.id);
+                        return {
+                          ...prev,
+                          quickEmotes: exists
+                            ? prev.quickEmotes.filter((id) => id !== emoteMeta.id)
+                            : [...prev.quickEmotes, emoteMeta.id],
+                        };
+                      });
+                      if (nextPinned) {
+                        setActiveGroup(groupId);
+                      } else if (activeGroup === groupId) {
+                        setActiveGroup('rotate');
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-[8px] border px-2 py-1 text-[11px] font-semibold transition-[transform,background-color,border-color,color] duration-150 ease-out active:scale-[0.98] cursor-pointer ${
+                      pinned
+                        ? 'border-amber-500/70 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                        : 'border-white/15 bg-white/5 text-stone-300 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <EmoteIcon emote={emoteMeta.id} className="w-3.5 h-3.5" />
+                    <span>+ {emoteMeta.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1550,6 +1816,204 @@ export function MobileControls({
               </span>
             </TouchActionButton>
           </div>
+        </>
+      )}
+
+      {/* TANK EMOTE CLUSTERS (Desktop & Mobile): Emote Menu Button + Quick-Tap Celebration Buttons */}
+      {showEmoteClusters && (
+        <>
+          {layout.showEmoteMenuButton && (
+            <div
+              ref={emoteMenuClusterRef}
+              style={emoteClusterStyle}
+              onPointerDown={customizing ? startDrag('emote') : undefined}
+              onPointerMove={customizing ? moveDrag : undefined}
+              onPointerUp={customizing ? endDrag : undefined}
+              onPointerCancel={customizing ? endDrag : undefined}
+              onLostPointerCapture={customizing ? endDrag : undefined}
+              className={`pointer-events-auto touch-none select-none p-1 ${getDragRingClass('emote', true)}`}
+            >
+              {renderGroupBadge('emote', 'Emote')}
+
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Emotes"
+                  aria-expanded={!customizing ? emoteOpen : undefined}
+                  disabled={customizing || paused || !canEmote}
+                  onPointerDown={(e) => {
+                    if (customizing) return;
+                    e.stopPropagation();
+                  }}
+                  onClick={() => {
+                    if (customizing || paused || !canEmote) return;
+                    setEmoteOpen((prev) => !prev);
+                  }}
+                  style={
+                    emoteOpen
+                      ? tokens.getButtonPressedStyle(playerColor)
+                      : tokens.buttonIdleStyle
+                  }
+                  className={`relative flex flex-col items-center justify-center w-[52px] h-[52px] sm:w-[56px] sm:h-[56px] rounded-full touch-none select-none transition-[transform,background-color,border-color,opacity] duration-100 ease-out active:scale-[0.95] ${
+                    emoteOpen ? tokens.buttonPressedClass : tokens.buttonIdleClass
+                  } ${
+                    customizing || paused || !canEmote
+                      ? 'pointer-events-none'
+                      : 'pointer-events-auto cursor-pointer'
+                  }`}
+                >
+                  <EmoteMenuIcon
+                    color={emoteOpen ? tokens.iconPressedColor : tokens.iconIdleColor}
+                  />
+                  <span
+                    className="mt-0.5 text-[9px] font-bold tracking-wider uppercase leading-none"
+                    style={{
+                      color: emoteOpen ? tokens.iconPressedColor : '#F5F5F4',
+                    }}
+                  >
+                    EMOTE
+                  </span>
+                </button>
+
+                {emoteOpen && !customizing && !paused && canEmote && (
+                  <div
+                    role="menu"
+                    aria-label="Tank Emotes"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className={`animate-modal-enter absolute z-50 flex items-center gap-1 rounded-[14px] border border-stone-500/40 bg-[#181614]/94 p-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.55)] backdrop-blur-md ${
+                      layout.emotePos.yPct > 55 ? 'bottom-full mb-2' : 'top-full mt-2'
+                    } ${layout.emotePos.xPct > 55 ? 'right-0' : 'left-0'}`}
+                  >
+                    {TANK_EMOTE_LIST.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="menuitem"
+                        disabled={isEmoteCoolingDown}
+                        onClick={() => {
+                          if (triggerEmote(opt.id)) {
+                            setEmoteOpen(false);
+                          }
+                        }}
+                        className={`flex items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color,opacity] duration-150 active:scale-[0.96] ${
+                          isEmoteCoolingDown
+                            ? 'opacity-50 cursor-not-allowed'
+                            : 'cursor-pointer hover:bg-[#2C2925]'
+                        }`}
+                      >
+                        <EmoteIcon emote={opt.id} className="w-4 h-4 text-amber-400" />
+                        <span>{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {layout.quickEmotes.map((emoteId) => {
+            const meta = TANK_EMOTE_BY_ID[emoteId];
+            const groupId: QuickEmoteGroupId = `emote_${emoteId}`;
+            const pos = layout.quickEmotePositions[emoteId];
+            const scale = layout.quickEmoteScales[emoteId];
+            const isPressed = pressedQuickEmote === emoteId;
+            const quickClusterStyle: CSSProperties = {
+              position: 'absolute',
+              left: `${pos.xPct}%`,
+              top: `${pos.yPct}%`,
+              transform: `translate(-50%, -50%) scale(${scale})`,
+              opacity: layout.opacity,
+            };
+
+            return (
+              <div
+                key={emoteId}
+                style={quickClusterStyle}
+                onPointerDown={customizing ? startDrag(groupId) : undefined}
+                onPointerMove={customizing ? moveDrag : undefined}
+                onPointerUp={customizing ? endDrag : undefined}
+                onPointerCancel={customizing ? endDrag : undefined}
+                onLostPointerCapture={customizing ? endDrag : undefined}
+                className={`pointer-events-auto touch-none select-none p-1 ${getDragRingClass(groupId, true)}`}
+              >
+                {renderGroupBadge(groupId, meta.shortLabel)}
+
+                <button
+                  type="button"
+                  aria-label={`${meta.label} Emote`}
+                  disabled={customizing || paused || !canEmote}
+                  onPointerDown={(e) => {
+                    if (customizing || paused || !canEmote) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    triggerEmote(emoteId);
+                  }}
+                  style={
+                    isPressed
+                      ? tokens.getButtonPressedStyle(playerColor)
+                      : tokens.buttonIdleStyle
+                  }
+                  className={`relative flex flex-col items-center justify-center w-[56px] h-[56px] sm:w-[60px] sm:h-[60px] rounded-full touch-none select-none transition-[transform,background-color,border-color,opacity] duration-100 ease-out active:scale-[0.94] ${
+                    isPressed ? tokens.buttonPressedClass : tokens.buttonIdleClass
+                  } ${
+                    customizing || paused || !canEmote
+                      ? 'pointer-events-none'
+                      : isEmoteCoolingDown
+                        ? 'pointer-events-auto cursor-not-allowed opacity-75'
+                        : 'pointer-events-auto cursor-pointer'
+                  }`}
+                >
+                  {isEmoteCoolingDown && !customizing && (
+                    <svg
+                      viewBox="0 0 60 60"
+                      className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none"
+                      aria-hidden="true"
+                    >
+                      <circle
+                        cx="30"
+                        cy="30"
+                        r={quickRingRadius}
+                        fill="none"
+                        stroke="rgba(255,255,255,0.14)"
+                        strokeWidth="3.5"
+                      />
+                      <circle
+                        cx="30"
+                        cy="30"
+                        r={quickRingRadius}
+                        fill="none"
+                        stroke={playerColor || '#D97706'}
+                        strokeWidth="3.5"
+                        strokeLinecap="round"
+                        strokeDasharray={quickRingCircumference}
+                        strokeDashoffset={quickRingDashOffset}
+                      />
+                    </svg>
+                  )}
+
+                  <EmoteIcon
+                    emote={emoteId}
+                    className="w-5 h-5"
+                    color={
+                      isPressed
+                        ? tokens.iconPressedColor
+                        : isEmoteCoolingDown && !customizing
+                          ? '#FCD34D'
+                          : tokens.iconIdleColor
+                    }
+                  />
+                  <span
+                    className="mt-0.5 text-[9px] font-bold tracking-wider uppercase leading-none"
+                    style={{
+                      color: isPressed ? tokens.iconPressedColor : '#F5F5F4',
+                    }}
+                  >
+                    {meta.shortLabel}
+                  </span>
+                </button>
+              </div>
+            );
+          })}
         </>
       )}
     </div>

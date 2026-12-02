@@ -5,6 +5,7 @@ import type {
   SoccerGoalSize,
   TankDriftPreset,
   TankMapId,
+  TankMapTheme,
 } from './constants.js';
 
 export type GameModeId = 'tank' | 'soccer' | 'race';
@@ -125,6 +126,33 @@ export interface PlayerMatchStats {
   bankKills: number;
 }
 
+export type GatePhase = 'closed' | 'opening' | 'open' | 'closing';
+
+export interface GateRuntimeState {
+  id: string;
+  phase: GatePhase;
+  /** 0..1 progress within current phase */
+  progress: number;
+  polygon: Vec2[];
+  center: Vec2;
+}
+
+export interface RotatorRuntimeState {
+  id: string;
+  pivot: Vec2;
+  angle: number;
+  angularSpeed: number;
+  /** Local-space convex polygons (allows client smooth angle interpolation) */
+  localPolygons: Vec2[][];
+}
+
+export interface TankMapRuntimeState {
+  mapId: TankMapId;
+  theme: TankMapTheme;
+  rotators: RotatorRuntimeState[];
+  gates: GateRuntimeState[];
+}
+
 export interface GameSnapshot {
   tick: number;
   timestamp: number;
@@ -140,6 +168,7 @@ export interface GameSnapshot {
   winnerText?: string;
   roundBanner?: string;
   mapId?: TankMapId | RaceTrackId | 'pitch';
+  tankMapState?: TankMapRuntimeState;
   winScore?: number;
   soccerGoalSize?: SoccerGoalSize;
   reloadDurationMs?: number;
@@ -215,6 +244,8 @@ export const SOCKET_EVENTS = {
   VOICE_STATE: 'voice:state',
   VOICE_PEERS: 'voice:peers',
   VOICE_SIGNAL: 'voice:signal',
+  NET_PING: 'net:ping',
+  NET_PONG: 'net:pong',
 } as const;
 
 export interface ClientToServerEvents {
@@ -233,6 +264,7 @@ export interface ClientToServerEvents {
   [SOCKET_EVENTS.ROOM_CHAT]: (payload: { text: string }) => void;
   [SOCKET_EVENTS.VOICE_STATE]: (payload: { joined: boolean; muted: boolean }) => void;
   [SOCKET_EVENTS.VOICE_SIGNAL]: (payload: { targetId: string; signal: VoiceSignalPayload }) => void;
+  [SOCKET_EVENTS.NET_PING]: (payload: { t: number }) => void;
 }
 
 export interface ServerToClientEvents {
@@ -243,4 +275,5 @@ export interface ServerToClientEvents {
   [SOCKET_EVENTS.ROOM_CHAT_MESSAGE]: (payload: ChatMessage) => void;
   [SOCKET_EVENTS.VOICE_PEERS]: (payload: { peers: VoicePeerState[] }) => void;
   [SOCKET_EVENTS.VOICE_SIGNAL]: (payload: { fromId: string; signal: VoiceSignalPayload }) => void;
+  [SOCKET_EVENTS.NET_PONG]: (payload: { t: number }) => void;
 }

@@ -103,6 +103,12 @@ io.on('connection', (socket) => {
     }
   });
 
+  socket.on(SOCKET_EVENTS.NET_PING, (payload) => {
+    if (payload && typeof payload.t === 'number') {
+      socket.emit(SOCKET_EVENTS.NET_PONG, { t: payload.t });
+    }
+  });
+
   socket.on('disconnect', () => {
     roomManager.handleDisconnect(socket.id);
   });

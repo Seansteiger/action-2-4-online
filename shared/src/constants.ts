@@ -42,7 +42,16 @@ export type TankMapId =
   | 'fortress'
   | 'spiral'
   | 'zones'
-  | 'edgy';
+  | 'edgy'
+  | 'octagon'
+  | 'prism_pillars'
+  | 'prism_ring'
+  | 'x_cutter'
+  | 'corner_chutes'
+  | 'slant_alley'
+  | 'hourglass';
+
+export type TankMapTheme = 'desert' | 'slate';
 
 export type TankReloadMs = 2000 | 4000 | 5000;
 export const TANK_SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;

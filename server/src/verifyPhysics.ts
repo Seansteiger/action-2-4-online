@@ -4,8 +4,10 @@ import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
   buildTaperedCapsuleVertices,
+  collideCirclePolygon,
   DEFAULT_ROOM_SETTINGS,
   distanceToTrackCenterline,
+  ensureClockwise,
   getTankBulletSpeed,
   getTankTurnRate,
   lerpAngle,
@@ -457,9 +459,9 @@ function testSelfBulletKnockback(): void {
   console.log('[PASS] Self-Bullet Knockback: tank survived, pushed back, and rotated on returning shot');
 }
 
-function testAllSevenOriginalMapsAndTracks(): void {
+function testAllTankMapsAndTracks(): void {
   const tankMapIds = Object.keys(TANK_MAPS) as TankMapId[];
-  assert.equal(tankMapIds.length, 7, 'Expected all 7 original Tank Fight maps');
+  assert.equal(tankMapIds.length, 14, 'Expected all 14 Tank Fight maps');
 
   for (const mapId of tankMapIds) {
     const mode = new TankMode();
@@ -487,6 +489,8 @@ function testAllSevenOriginalMapsAndTracks(): void {
       false,
       `${mapId}: tank snapshot must omit static wall entities`
     );
+    assert.ok(snap.tankMapState, `${mapId}: snapshot must include tankMapState`);
+    assert.equal(snap.tankMapState.mapId, mapId, `${mapId}: tankMapState.mapId mismatch`);
     for (const ent of snap.entities) {
       assert.ok(Number.isFinite(ent.x) && Number.isFinite(ent.y), `${mapId}: non-finite entity coords`);
     }
@@ -509,7 +513,7 @@ function testAllSevenOriginalMapsAndTracks(): void {
     mode.destroy();
   }
 
-  console.log('[PASS] All 7 Tank Maps & 4 Race Tracks: clean spawns, physics simulation, zero NaNs');
+  console.log('[PASS] All 14 Tank Maps & 4 Race Tracks: clean spawns, physics simulation, zero NaNs');
 }
 
 function testLerpAngle(): void {
@@ -1435,17 +1439,10 @@ function maxAchievableMinPairDist(
 }
 
 function testTankRandomizedSpawns(): void {
-  const tankMapIds: TankMapId[] = [
-    'rocks',
-    'big_block',
-    'stony_wood',
-    'fortress',
-    'spiral',
-    'zones',
-    'edgy',
-  ];
+  const tankMapIds = Object.keys(TANK_MAPS) as TankMapId[];
+  assert.equal(tankMapIds.length, 14, 'Expected all 14 Tank maps for spawn verification');
 
-  // 1. Validate every map has exactly 4 corner spawns with >= 32px clearance and max-separation 2p/4p spawns
+  // 1. Validate every map has exactly 4 corner spawns with zero static-wall overlap and >= 32px clearance
   for (const mapId of tankMapIds) {
     const mapDef = TANK_MAPS[mapId];
     assert.equal(
@@ -1456,6 +1453,11 @@ function testTankRandomizedSpawns(): void {
 
     for (let idx = 0; idx < mapDef.spawns.length; idx++) {
       const sp = mapDef.spawns[idx];
+      assert.equal(
+        circleOverlapsTankMap(mapId, sp.x, sp.y, TANK_CONFIG.radius),
+        false,
+        `${mapId}: spawn[${idx}] at (${sp.x}, ${sp.y}) overlaps static wall at TANK_CONFIG.radius`
+      );
       assert.equal(
         circleOverlapsTankMap(mapId, sp.x, sp.y, 32),
         false,
@@ -1580,15 +1582,249 @@ function testTankRandomizedSpawns(): void {
   );
 
   console.log(
-    `[PASS] Tank Randomized Spawns: all 7 maps clean (4 corner spawns, >=32px clearance, >=85% max separation), 4-round resets varied (p1=${p1Distinct.size} corners, p2=${p2Distinct.size} corners)`
+    `[PASS] Tank Randomized Spawns: all 14 maps clean (4 corner spawns, >=32px clearance, >=85% max separation), 4-round resets varied (p1=${p1Distinct.size} corners, p2=${p2Distinct.size} corners)`
   );
+}
+
+function testPolygonMathHelpers(): void {
+  // 1. ensureClockwise reverses CCW and preserves CW in Y-down coordinates
+  const ccwSquare: Vec2[] = [
+    { x: 0, y: 0 },
+    { x: 0, y: 100 },
+    { x: 100, y: 100 },
+    { x: 100, y: 0 },
+  ];
+  const cwSquare = ensureClockwise(ccwSquare);
+  let signed = 0;
+  for (let i = 0; i < cwSquare.length; i++) {
+    const a = cwSquare[i];
+    const b = cwSquare[(i + 1) % cwSquare.length];
+    signed += a.x * b.y - b.x * a.y;
+  }
+  assert.ok(signed > 0, `Expected positive signed shoelace area for CW, got ${signed}`);
+
+  // Already CW stays unchanged in winding
+  const alreadyCw = ensureClockwise(cwSquare);
+  assert.deepEqual(alreadyCw, cwSquare, 'ensureClockwise should preserve already-CW vertices');
+
+  // 2. collideCirclePolygon outward normals & penetration (exterior + interior containment)
+  const box = ensureClockwise([
+    { x: 100, y: 100 },
+    { x: 200, y: 100 },
+    { x: 200, y: 200 },
+    { x: 100, y: 200 },
+  ]);
+
+  const topHit = collideCirclePolygon(150, 95, 10, box)!;
+  assert.ok(topHit && Math.abs(topHit.nx) < 1e-6 && Math.abs(topHit.ny + 1) < 1e-6);
+  assert.ok(Math.abs(topHit.pen - 5) < 1e-6, `Expected top pen=5, got ${topHit.pen}`);
+
+  const rightHit = collideCirclePolygon(205, 150, 10, box)!;
+  assert.ok(rightHit && Math.abs(rightHit.nx - 1) < 1e-6 && Math.abs(rightHit.ny) < 1e-6);
+  assert.ok(Math.abs(rightHit.pen - 5) < 1e-6);
+
+  const bottomHit = collideCirclePolygon(150, 205, 10, box)!;
+  assert.ok(bottomHit && Math.abs(bottomHit.nx) < 1e-6 && Math.abs(bottomHit.ny - 1) < 1e-6);
+  assert.ok(Math.abs(bottomHit.pen - 5) < 1e-6);
+
+  const leftHit = collideCirclePolygon(95, 150, 10, box)!;
+  assert.ok(leftHit && Math.abs(leftHit.nx + 1) < 1e-6 && Math.abs(leftHit.ny) < 1e-6);
+  assert.ok(Math.abs(leftHit.pen - 5) < 1e-6);
+
+  // Interior containment near top edge (y=120 -> 20px inside top edge, r=10 -> pen=30, ny=-1)
+  const insideHit = collideCirclePolygon(150, 120, 10, box)!;
+  assert.ok(insideHit && Math.abs(insideHit.nx) < 1e-6 && Math.abs(insideHit.ny + 1) < 1e-6);
+  assert.ok(Math.abs(insideHit.pen - 30) < 1e-6, `Expected interior pen=30, got ${insideHit.pen}`);
+
+  assert.equal(collideCirclePolygon(250, 150, 10, box), null, 'Non-overlapping circle should return null');
+
+  console.log('[PASS] Polygon Math Helpers: ensureClockwise & collideCirclePolygon outward normals + penetration verified');
+}
+
+function testCornerChutesRotator(): void {
+  const mode = new TankMode();
+  mode.init(makePlayers(2), makeTankSettings({ tankMap: 'corner_chutes' }));
+
+  const initSnap = mode.getSnapshot(0, 'playing', 0);
+  const initRotator = initSnap.tankMapState?.rotators[0];
+  assert.ok(initRotator, 'corner_chutes must expose center_spinner_x rotator');
+  const startAngle = initRotator.angle;
+
+  // Step 60 ticks (1 second) -> angle should advance by ~0.65 rad
+  for (let i = 0; i < 60; i++) {
+    mode.step(PHYSICS_TICK_MS);
+  }
+  const after1s = mode.getSnapshot(60, 'playing', 0).tankMapState!.rotators[0];
+  const deltaAngle = shortestAngleDiff(after1s.angle, startAngle);
+  assert.ok(
+    Math.abs(deltaAngle - 0.65) < 0.03,
+    `Expected ~0.65 rad rotator advance in 1s, got ${deltaAngle.toFixed(4)}`
+  );
+
+  // Place p1 overlapping the center spinner arm and step -> tank is pushed cleanly clear of spinner & within arena bounds
+  mode.setTankPoseForTest('p1', 640 + 70, 360, 0);
+  for (let i = 0; i < 6; i++) {
+    mode.step(PHYSICS_TICK_MS);
+  }
+  const p1After = mode.getTankDebug('p1')!;
+  const rotAfter = mode.getSnapshot(66, 'playing', 0).tankMapState!.rotators[0];
+  assert.ok(
+    p1After.x >= 24 + TANK_CONFIG.radius - 1e-3 &&
+      p1After.x <= ARENA_WIDTH - 24 - TANK_CONFIG.radius + 1e-3 &&
+      p1After.y >= 24 + TANK_CONFIG.radius - 1e-3 &&
+      p1After.y <= ARENA_HEIGHT - 24 - TANK_CONFIG.radius + 1e-3,
+    `Tank pushed by rotator must stay inside arena bounds, got (${p1After.x}, ${p1After.y})`
+  );
+  // Also ensure tank is not deeply overlapping rotator pivot bar anymore
+  const distFromCenter = Math.hypot(p1After.x - rotAfter.pivot.x, p1After.y - rotAfter.pivot.y);
+  assert.ok(distFromCenter > 20, 'Tank should be pushed clear of overlapping spinner bar');
+
+  mode.destroy();
+  console.log('[PASS] Corner Chutes Rotator: advances angle smoothly and sweeps overlapping tanks safely in bounds');
+}
+
+function testSlantAlleyShortcutGates(): void {
+  const mode = new TankMode();
+  mode.init(makePlayers(2), makeTankSettings({ tankMap: 'slant_alley', tankReloadMs: 2000 }));
+
+  const initSnap = mode.getSnapshot(0, 'playing', 0);
+  const initGates = initSnap.tankMapState?.gates ?? [];
+  assert.equal(initGates.length, 7, 'slant_alley must expose 7 shortcut gates');
+  assert.ok(
+    initGates.every((g) => g.phase === 'closed'),
+    'All shortcut gates must start closed'
+  );
+
+  // 1. Closed gate reflects bullets
+  const targetGate = initGates.find((g) => g.id === 'gate_center')!;
+  const gateDef = TANK_MAPS.slant_alley.shortcutGates!.find((g) => g.id === 'gate_center')!;
+  const shootStartX = targetGate.center.x - gateDef.normal.x * 65;
+  const shootStartY = targetGate.center.y - gateDef.normal.y * 65;
+  const aimThroughGate = Math.atan2(
+    targetGate.center.y - shootStartY,
+    targetGate.center.x - shootStartX
+  );
+
+  mode.setTankPoseForTest('p1', shootStartX, shootStartY, aimThroughGate);
+  mode.applyInput('p1', { seq: 1, moveX: 0, moveY: 0, action: true });
+  mode.step(PHYSICS_TICK_MS);
+  mode.applyInput('p1', { seq: 2, moveX: 0, moveY: 0, action: false });
+
+  let closedBounced = false;
+  for (let i = 0; i < 20; i++) {
+    const events = mode.step(PHYSICS_TICK_MS);
+    if (events.some((e) => e.type === 'bounce')) {
+      closedBounced = true;
+      break;
+    }
+  }
+  assert.ok(closedBounced, 'Bullet fired at closed shortcut gate must bounce');
+
+  // 2. Step through a full cycle (~520 ticks = 8.67s) and verify closed -> opening -> open -> closing -> closed
+  const seenPhases = new Map<string, Set<string>>();
+  for (const g of initGates) seenPhases.set(g.id, new Set(['closed']));
+
+  let openedGateId: string | null = null;
+  let testedOpenPassThrough = false;
+
+  for (let t = 0; t < 540; t++) {
+    mode.step(PHYSICS_TICK_MS);
+    const snap = mode.getSnapshot(t + 100, 'playing', 0);
+    const gates = snap.tankMapState?.gates ?? [];
+
+    for (const g of gates) {
+      seenPhases.get(g.id)?.add(g.phase);
+    }
+
+    if (!testedOpenPassThrough) {
+      const openGate = gates.find((g) => g.phase === 'open');
+      if (openGate) {
+        openedGateId = openGate.id;
+        const gDef = TANK_MAPS.slant_alley.shortcutGates!.find((g) => g.id === openGate.id)!;
+        const sx = openGate.center.x - gDef.normal.x * 65;
+        const sy = openGate.center.y - gDef.normal.y * 65;
+        const targetX = openGate.center.x + gDef.normal.x * 65;
+        const targetY = openGate.center.y + gDef.normal.y * 65;
+        const angle = Math.atan2(targetY - sy, targetX - sx);
+
+        // Use p2 (fresh reload) to fire cleanly through the open gate
+        mode.setTankPoseForTest('p2', sx, sy, angle);
+        mode.applyInput('p2', { seq: 100 + t, moveX: 0, moveY: 0, action: true });
+        mode.step(PHYSICS_TICK_MS);
+        mode.applyInput('p2', { seq: 101 + t, moveX: 0, moveY: 0, action: false });
+
+        let crossedGateSide = false;
+        for (let s = 0; s < 25; s++) {
+          mode.step(PHYSICS_TICK_MS);
+          const b = mode.getBulletsDebug().find((bul) => bul.ownerId === 'p2');
+          if (b) {
+            const side =
+              (b.x - openGate.center.x) * gDef.normal.x +
+              (b.y - openGate.center.y) * gDef.normal.y;
+            if (side > 25 && b.bounces === 0) {
+              crossedGateSide = true;
+              break;
+            }
+          }
+        }
+        assert.ok(crossedGateSide, `Bullet must pass straight through open gate ${openGate.id} without bouncing`);
+        testedOpenPassThrough = true;
+      }
+    }
+  }
+
+  assert.ok(testedOpenPassThrough && openedGateId, 'Expected at least one shortcut gate to open');
+  const phasesForOpened = seenPhases.get(openedGateId!)!;
+  for (const required of ['closed', 'opening', 'open', 'closing']) {
+    assert.ok(
+      phasesForOpened.has(required),
+      `Gate ${openedGateId} missing phase '${required}' (saw: ${Array.from(phasesForOpened).join(', ')})`
+    );
+  }
+
+  // Verify the opened gate returned to closed by end of cycle
+  const endSnap = mode.getSnapshot(700, 'playing', 0);
+  const endGate = endSnap.tankMapState?.gates.find((g) => g.id === openedGateId);
+  assert.equal(endGate?.phase, 'closed', `Gate ${openedGateId} should return to closed after closing phase`);
+
+  mode.destroy();
+  console.log('[PASS] Slant Alley Shortcut Gates: closed->opening->open->closing->closed & bullet pass-through verified');
+}
+
+function testXCutterSeamDebounce(): void {
+  const mode = new TankMode();
+  mode.init(makePlayers(2), makeTankSettings({ tankMap: 'x_cutter', tankReloadMs: 2000 }));
+
+  // Aim straight up from arena center (640, 360) directly into the top chevron tip seam at (640, 272)
+  mode.setTankPoseForTest('p1', 640, 340, -Math.PI / 2);
+  mode.applyInput('p1', { seq: 1, moveX: 0, moveY: 0, action: true });
+  mode.step(PHYSICS_TICK_MS);
+  mode.applyInput('p1', { seq: 2, moveX: 0, moveY: 0, action: false });
+
+  let sawSingleBounceSurvival = false;
+  for (let tick = 0; tick < 20; tick++) {
+    mode.step(PHYSICS_TICK_MS);
+    const bullets = mode.getBulletsDebug().filter((b) => b.ownerId === 'p1');
+    if (bullets.length === 1 && bullets[0].bounces === 1) {
+      sawSingleBounceSurvival = true;
+      break;
+    }
+  }
+
+  assert.ok(
+    sawSingleBounceSurvival,
+    'Bullet hitting X-Cutter chevron seam must bounce cleanly (bounces=1) instead of double-counting & exploding'
+  );
+
+  mode.destroy();
+  console.log('[PASS] X-Cutter Seam Debounce: bullet survived chevron miter seam with 1 bounce');
 }
 
 testTankTreadControls();
 testBulletBounceAndDestroy();
 testReloadTimer();
 testSelfBulletKnockback();
-testAllSevenOriginalMapsAndTracks();
+testAllTankMapsAndTracks();
 testLerpAngle();
 testRoomManagerAddBot();
 testRaceBarriersAndSpawns();
@@ -1602,4 +1838,8 @@ testTankWinGameOverTick();
 testCreativeTankBotAI();
 testTankSpeedSettingAndScaling();
 testTankRandomizedSpawns();
+testPolygonMathHelpers();
+testCornerChutesRotator();
+testSlantAlleyShortcutGates();
+testXCutterSeamDebounce();
 console.log('ALL VERIFICATION CHECKS PASSED');

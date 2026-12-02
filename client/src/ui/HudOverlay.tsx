@@ -7,7 +7,6 @@ import {
   TEAM_COLORS,
   type GameSnapshot,
   type RoomState,
-  type TankEmoteId,
 } from '@action24/shared';
 import { socketClient } from '../network/SocketClient';
 import type { VoiceUiState } from '../network/VoiceChatManager';
@@ -17,22 +16,14 @@ export interface HudOverlayProps {
   room: RoomState;
   snapshot: GameSnapshot | null;
   localPlayerId: string | null;
+  pingMs?: number | null;
   onOpenSettings: () => void;
   onLeaveRoom?: () => void;
   voiceState?: VoiceUiState;
   onJoinVoice?: () => void;
   onLeaveVoice?: () => void;
   onToggleVoiceMute?: () => void;
-  canEmote?: boolean;
-  onTriggerEmote?: (emote: TankEmoteId) => void;
 }
-
-const EMOTE_OPTIONS: ReadonlyArray<{ id: TankEmoteId; label: string }> = [
-  { id: 'spin', label: 'Spin' },
-  { id: 'hop', label: 'Hop' },
-  { id: 'wave', label: 'Wave' },
-  { id: 'salute', label: 'Pop' },
-];
 
 function MicIcon({ className }: { className?: string }): JSX.Element {
   return (
@@ -82,22 +73,58 @@ function formatRoundsToGo(lap: number, totalLaps: number): string {
   return remaining === 1 ? 'Final Lap' : `${remaining} Laps Left`;
 }
 
+function getPingIndicator(pingMs: number | null): {
+  dotClass: string;
+  textClass: string;
+  title: string;
+  label: string;
+} {
+  if (pingMs === null) {
+    return {
+      dotClass: 'bg-red-500',
+      textClass: 'text-red-400',
+      title: 'Poor or no connection',
+      label: '-- ms',
+    };
+  }
+  if (pingMs < 80) {
+    return {
+      dotClass: 'bg-emerald-400',
+      textClass: 'text-emerald-300',
+      title: `Excellent connection (${pingMs} ms)`,
+      label: `${pingMs} ms`,
+    };
+  }
+  if (pingMs <= 160) {
+    return {
+      dotClass: 'bg-amber-400',
+      textClass: 'text-amber-300',
+      title: `Good connection (${pingMs} ms)`,
+      label: `${pingMs} ms`,
+    };
+  }
+  return {
+    dotClass: 'bg-red-500',
+    textClass: 'text-red-400',
+    title: `Poor connection (${pingMs} ms)`,
+    label: `${pingMs} ms`,
+  };
+}
+
 export function HudOverlay({
   room,
   snapshot,
   localPlayerId,
+  pingMs = null,
   onOpenSettings,
   onLeaveRoom,
   voiceState,
   onJoinVoice,
   onLeaveVoice,
   onToggleVoiceMute,
-  canEmote = false,
-  onTriggerEmote,
 }: HudOverlayProps): JSX.Element {
   const [soccerHintDismissed, setSoccerHintDismissed] = useState(false);
   const [soccerHintExpired, setSoccerHintExpired] = useState(false);
-  const [emoteOpen, setEmoteOpen] = useState(false);
   const fullscreenActive = useIsFullscreen();
   const canFullscreen = isFullscreenSupported();
 
@@ -173,12 +200,7 @@ export function HudOverlay({
       !voiceState.micMuted &&
       voiceState.speakingIds.includes(localPlayerId)
   );
-
-  useEffect(() => {
-    if (!canEmote || isGameOver) {
-      setEmoteOpen(false);
-    }
-  }, [canEmote, isGameOver]);
+  const pingIndicator = getPingIndicator(pingMs);
 
   return (
     <div
@@ -193,16 +215,27 @@ export function HudOverlay({
         paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
       }}
     >
-      {/* Top Bar: Exit (Left) + Score Strip (Center) + Fullscreen & Settings (Right) */}
+      {/* Top Bar: Exit & Ping (Left) + Score Strip (Center) + Fullscreen & Settings (Right) */}
       <div className="flex items-start justify-between gap-2">
-        <button
-          type="button"
-          disabled={isGameOver}
-          onClick={() => (onLeaveRoom ? onLeaveRoom() : socketClient.leaveRoom())}
-          className={`${interactivePointerClass} shrink-0 rounded-[10px] border border-white/12 bg-[#181715]/42 px-2.5 py-1 text-xs font-bold text-[#F5F5F4]/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer sm:px-3 sm:py-1.5 [@media(max-height:500px)]:py-1`}
-        >
-          Exit
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={isGameOver}
+            onClick={() => (onLeaveRoom ? onLeaveRoom() : socketClient.leaveRoom())}
+            className={`${interactivePointerClass} inline-flex h-7 shrink-0 items-center rounded-[10px] border border-white/12 bg-[#181715]/42 px-2.5 text-xs font-bold text-[#F5F5F4]/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer sm:h-8 sm:px-3 [@media(max-height:500px)]:h-7`}
+          >
+            Exit
+          </button>
+
+          <div
+            title={pingIndicator.title}
+            aria-label={pingIndicator.title}
+            className={`${interactivePointerClass} inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-white/12 bg-[#181715]/42 px-2.5 text-[11px] font-semibold tabular-nums [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] sm:h-8 [@media(max-height:500px)]:h-7`}
+          >
+            <span className={`h-2 w-2 shrink-0 rounded-full ${pingIndicator.dotClass}`} />
+            <span className={pingIndicator.textClass}>{pingIndicator.label}</span>
+          </div>
+        </div>
 
         <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
           {mode === 'tank' && (
@@ -354,38 +387,6 @@ export function HudOverlay({
         </div>
 
         <div className="relative flex shrink-0 items-center gap-1.5">
-          {canEmote && (
-            <button
-              type="button"
-              disabled={isGameOver}
-              aria-expanded={emoteOpen}
-              aria-label="Emotes"
-              title="Emotes"
-              onClick={() => setEmoteOpen((prev) => !prev)}
-              className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7 ${
-                emoteOpen
-                  ? 'border-[#D97706]/80 bg-[#181715]/78 text-[#F5F5F4]'
-                  : 'border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 hover:bg-[#181715]/78 hover:text-[#F5F5F4]'
-              }`}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-                className="h-4 w-4"
-              >
-                <circle cx="12" cy="12" r="9" />
-                <path d="M8.5 14.5s1.3 1.8 3.5 1.8 3.5-1.8 3.5-1.8" />
-                <line x1="9" x2="9.01" y1="9.5" y2="9.5" />
-                <line x1="15" x2="15.01" y1="9.5" y2="9.5" />
-              </svg>
-            </button>
-          )}
-
           {voiceState?.supported && (
             !voiceState.joined ? (
               <button
@@ -512,29 +513,6 @@ export function HudOverlay({
               />
             </svg>
           </button>
-
-          {emoteOpen && canEmote && !isGameOver && (
-            <div
-              role="menu"
-              aria-label="Emotes"
-              className={`${interactivePointerClass} animate-modal-enter absolute right-0 top-9 z-50 flex items-center gap-1 rounded-[12px] border border-[#3A3631]/80 bg-[#181715]/82 p-1 backdrop-blur-[2px] sm:top-10`}
-            >
-              {EMOTE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onTriggerEmote?.(opt.id);
-                    setEmoteOpen(false);
-                  }}
-                  className="cursor-pointer rounded-[8px] px-2.5 py-1 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98]"
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </div>
 

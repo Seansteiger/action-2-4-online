@@ -19,8 +19,11 @@ import {
 
 export { lerpAngle };
 
-const MAX_SNAPSHOT_BUFFER = 10;
-const INTERPOLATION_DELAY_MS = 35;
+const MAX_SNAPSHOT_BUFFER = 16;
+const BASE_INTERPOLATION_DELAY_MS = 45;
+const MAX_INTERPOLATION_DELAY_MS = 95;
+const PING_INTERVAL_MS = 2000;
+const INITIAL_PING_DELAY_MS = 150;
 const TELEPORT_SNAP_DIST_PX = 250;
 
 function clamp(v: number, min: number, max: number): number {
@@ -41,6 +44,10 @@ export class SocketClient {
   private wsManuallyDisconnected = false;
   private wsPendingQueue: string[] = [];
   private connected = false;
+  private pingMs: number | null = null;
+  private pingListeners = new Set<(pingMs: number | null) => void>();
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private initialPingTimeout: ReturnType<typeof setTimeout> | null = null;
 
   private roomStateListeners = new Set<(state: RoomState) => void>();
   private roomLeaveListeners = new Set<() => void>();
@@ -58,6 +65,8 @@ export class SocketClient {
   private lastRoomState: RoomState | null = null;
   private serverClockOffset = 0;
   private hasClockOffset = false;
+  private lastSnapshotArrivalMs: number | null = null;
+  private snapshotJitterMs = 0;
 
   private getNativeWsUrl(): string {
     return (import.meta.env.VITE_WS_URL as string | undefined)?.trim() || '';
@@ -124,6 +133,10 @@ export class SocketClient {
       this.handleVoiceSignal(payload);
     });
 
+    socket.on(SOCKET_EVENTS.NET_PONG, (payload) => {
+      this.handlePong(payload);
+    });
+
     this.socket = socket;
     this.setConnected(socket.connected);
   }
@@ -135,6 +148,7 @@ export class SocketClient {
     }
 
     if (!this.socket) {
+      this.stopPingLoop();
       return;
     }
     this.socket.removeAllListeners();
@@ -142,6 +156,7 @@ export class SocketClient {
     this.socket = null;
     this.lastRoomState = null;
     this.setConnected(false);
+    this.stopPingLoop();
     this.clearSnapshots();
   }
 
@@ -169,6 +184,17 @@ export class SocketClient {
 
   getConnected(): boolean {
     return this.connected;
+  }
+
+  getPingMs(): number | null {
+    return this.pingMs;
+  }
+
+  onPingChange(cb: (pingMs: number | null) => void): () => void {
+    this.pingListeners.add(cb);
+    return () => {
+      this.pingListeners.delete(cb);
+    };
   }
 
   createRoom(name: string, color?: string): void {
@@ -350,6 +376,9 @@ export class SocketClient {
         case SOCKET_EVENTS.VOICE_SIGNAL:
           this.handleVoiceSignal(msg.d as { fromId: string; signal: VoiceSignalPayload });
           break;
+        case SOCKET_EVENTS.NET_PONG:
+          this.handlePong(msg.d as { t?: number } | undefined);
+          break;
         default:
           break;
       }
@@ -409,6 +438,7 @@ export class SocketClient {
     this.wsPlayerId = null;
     this.lastRoomState = null;
     this.setConnected(false);
+    this.stopPingLoop();
     this.clearSnapshots();
   }
 
@@ -528,6 +558,8 @@ export class SocketClient {
     this.snapshotBuffer.length = 0;
     this.serverClockOffset = 0;
     this.hasClockOffset = false;
+    this.lastSnapshotArrivalMs = null;
+    this.snapshotJitterMs = 0;
   }
 
   getLatestSnapshot(): GameSnapshot | null {
@@ -536,6 +568,7 @@ export class SocketClient {
   }
 
   private pushSnapshot(snapshot: GameSnapshot): void {
+    const arrivalNow = performance.now();
     const serverTime = snapshot.serverTime ?? snapshot.timestamp;
     const sampleOffset = Date.now() - serverTime;
 
@@ -548,14 +581,22 @@ export class SocketClient {
 
     // Reset ring buffer cleanly when mode, map, or tick sequence restarts
     const latest = this.snapshotBuffer[this.snapshotBuffer.length - 1];
-    if (
-      latest &&
+    const isSequenceReset =
+      latest !== undefined &&
       (latest.mode !== snapshot.mode ||
         latest.mapId !== snapshot.mapId ||
-        snapshot.tick < latest.tick)
-    ) {
+        snapshot.tick < latest.tick);
+
+    if (isSequenceReset) {
       this.snapshotBuffer.length = 0;
+      this.snapshotJitterMs = 0;
+    } else if (latest && this.lastSnapshotArrivalMs !== null) {
+      const arrivalDelta = arrivalNow - this.lastSnapshotArrivalMs;
+      const expectedDelta = Math.max(10, serverTime - (latest.serverTime ?? latest.timestamp));
+      const jitterSample = clamp(Math.abs(arrivalDelta - expectedDelta), 0, 45);
+      this.snapshotJitterMs = clamp(this.snapshotJitterMs * 0.85 + jitterSample * 0.15, 0, 45);
     }
+    this.lastSnapshotArrivalMs = arrivalNow;
 
     this.snapshotBuffer.push({
       ...snapshot,
@@ -584,7 +625,12 @@ export class SocketClient {
     // Convert monotonic performance.now() callers safely to Date.now() wall-clock epoch ms
     const clientNow =
       nowEpochMs !== undefined && nowEpochMs > 1e12 ? nowEpochMs : Date.now();
-    const renderTime = clientNow - this.serverClockOffset - INTERPOLATION_DELAY_MS;
+    const interpDelayMs = clamp(
+      BASE_INTERPOLATION_DELAY_MS + this.snapshotJitterMs * 1.6,
+      BASE_INTERPOLATION_DELAY_MS,
+      MAX_INTERPOLATION_DELAY_MS
+    );
+    const renderTime = clientNow - this.serverClockOffset - interpDelayMs;
 
     const oldest = this.snapshotBuffer[0];
     const oldestTime = oldest.serverTime ?? oldest.timestamp;
@@ -667,9 +713,51 @@ export class SocketClient {
       };
     });
 
+    let tankMapState = s1.tankMapState;
+    if (
+      s0.tankMapState &&
+      s1.tankMapState &&
+      s0.tankMapState.mapId === s1.tankMapState.mapId
+    ) {
+      const prevRotatorById = new Map(
+        s0.tankMapState.rotators.map((rotator) => [rotator.id, rotator])
+      );
+      const rotators = s1.tankMapState.rotators.map((nextRotator) => {
+        const prevRotator = prevRotatorById.get(nextRotator.id);
+        if (!prevRotator) {
+          return nextRotator;
+        }
+        return {
+          ...nextRotator,
+          angle: lerpAngle(prevRotator.angle, nextRotator.angle, t),
+        };
+      });
+
+      const prevGateById = new Map(
+        s0.tankMapState.gates.map((gate) => [gate.id, gate])
+      );
+      const gates = s1.tankMapState.gates.map((nextGate) => {
+        const prevGate = prevGateById.get(nextGate.id);
+        if (!prevGate || prevGate.phase !== nextGate.phase) {
+          return nextGate;
+        }
+        return {
+          ...nextGate,
+          progress: prevGate.progress + (nextGate.progress - prevGate.progress) * t,
+        };
+      });
+
+      tankMapState = {
+        ...s1.tankMapState,
+        rotators,
+        gates,
+      };
+    }
+
     return {
       ...s1,
       entities: interpolatedEntities,
+      ...(tankMapState !== undefined ? { tankMapState } : {}),
     };
   }
 
@@ -678,8 +766,81 @@ export class SocketClient {
       return;
     }
     this.connected = next;
+    if (next) {
+      this.startPingLoop();
+    } else {
+      this.stopPingLoop();
+    }
     for (const cb of this.connectionListeners) {
       cb(next);
+    }
+  }
+
+  private startPingLoop(): void {
+    this.clearPingTimers();
+    this.initialPingTimeout = setTimeout(() => {
+      this.initialPingTimeout = null;
+      if (this.connected) {
+        this.sendPing();
+      }
+    }, INITIAL_PING_DELAY_MS);
+    this.pingTimer = setInterval(() => {
+      if (this.connected) {
+        this.sendPing();
+      }
+    }, PING_INTERVAL_MS);
+  }
+
+  private stopPingLoop(): void {
+    this.clearPingTimers();
+    if (this.pingMs !== null) {
+      this.pingMs = null;
+      this.notifyPingListeners();
+    }
+  }
+
+  private clearPingTimers(): void {
+    if (this.initialPingTimeout !== null) {
+      clearTimeout(this.initialPingTimeout);
+      this.initialPingTimeout = null;
+    }
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private sendPing(): void {
+    if (!this.connected) {
+      return;
+    }
+    const payload = { t: performance.now() };
+    if (this.getNativeWsUrl() || this.ws) {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ e: SOCKET_EVENTS.NET_PING, d: payload }));
+      }
+      return;
+    }
+    if (this.socket?.connected) {
+      this.socket.emit(SOCKET_EVENTS.NET_PING, payload);
+    }
+  }
+
+  private handlePong(payload?: { t?: number }): void {
+    if (!payload || typeof payload.t !== 'number' || !Number.isFinite(payload.t)) {
+      return;
+    }
+    const sample = Math.max(1, Math.round(performance.now() - payload.t));
+    this.pingMs =
+      this.pingMs === null
+        ? sample
+        : Math.round(this.pingMs * 0.55 + sample * 0.45);
+    this.notifyPingListeners();
+  }
+
+  private notifyPingListeners(): void {
+    for (const cb of this.pingListeners) {
+      cb(this.pingMs);
     }
   }
 }

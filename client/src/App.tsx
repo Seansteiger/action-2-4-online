@@ -25,6 +25,7 @@ export default function App() {
   const [room, setRoom] = useState<RoomState | null>(null);
   const [snapshot, setSnapshot] = useState<GameSnapshot | null>(null);
   const [connected, setConnected] = useState<boolean>(socketClient.getConnected());
+  const [pingMs, setPingMs] = useState<number | null>(socketClient.getPingMs());
   const [localPlayerId, setLocalPlayerId] = useState<string | null>(
     socketClient.getSocketId()
   );
@@ -55,6 +56,10 @@ export default function App() {
     const unsubConn = socketClient.onConnectionChange((isConnected) => {
       setConnected(isConnected);
       setLocalPlayerId(socketClient.getSocketId());
+    });
+
+    const unsubPing = socketClient.onPingChange((nextPing) => {
+      setPingMs(nextPing);
     });
 
     const unsubRoom = socketClient.onRoomState((nextRoom) => {
@@ -115,6 +120,7 @@ export default function App() {
 
     return () => {
       unsubConn();
+      unsubPing();
       unsubRoom();
       unsubLeave();
       unsubSnap();
@@ -300,6 +306,7 @@ export default function App() {
           room={room}
           localPlayerId={localPlayerId}
           connected={connected}
+          pingMs={pingMs}
           error={error}
           onClearError={handleClearError}
           onOpenSettings={handleOpenSettings}
@@ -367,7 +374,6 @@ export default function App() {
   const canEmote =
     activeMode === 'tank' &&
     activePhase === 'playing' &&
-    !snapshot?.roundBanner &&
     Boolean(localTankEntity && (localTankEntity.hp ?? 1) > 0);
 
   return (
@@ -382,14 +388,13 @@ export default function App() {
         room={room}
         snapshot={snapshot}
         localPlayerId={localPlayerId}
+        pingMs={pingMs}
         onOpenSettings={handleOpenSettings}
         onLeaveRoom={handleLeaveRoom}
         voiceState={voiceState}
         onJoinVoice={handleJoinVoice}
         onLeaveVoice={handleLeaveVoice}
         onToggleVoiceMute={handleToggleVoiceMute}
-        canEmote={canEmote}
-        onTriggerEmote={handleTriggerEmote}
       />
 
       {activePhase !== 'gameover' && (
@@ -408,6 +413,8 @@ export default function App() {
           forceShow={showTouchControls}
           isCustomizing={isCustomizingControls}
           paused={showLandscapeGate}
+          canEmote={canEmote}
+          onTriggerEmote={handleTriggerEmote}
           onCloseCustomize={handleCloseCustomizeControls}
         />
       )}

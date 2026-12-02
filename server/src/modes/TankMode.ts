@@ -3,6 +3,7 @@ import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
   buildTaperedCapsuleVertices,
+  collideCirclePolygon,
   DEFAULT_ROOM_SETTINGS,
   getTankBulletSpeed,
   getTankSpeedScale,
@@ -26,6 +27,10 @@ import {
   type Vec2,
 } from '@action24/shared';
 import type { IGameMode } from './IGameMode.js';
+import {
+  RotatingObstacleController,
+  ShortcutGateController,
+} from './TankDynamicObstacles.js';
 
 type WallCollider =
   | {
@@ -99,6 +104,7 @@ export interface BulletSimState {
   speed: number;
   bounces: number;
   maxBounces: number;
+  seamDebounceMs: number;
   ageMs: number;
   maxAgeMs: number;
   trail: Vec2[];
@@ -274,6 +280,8 @@ export class TankMode implements IGameMode {
 
   private walls: WallCollider[] = [];
   private wallBodies: Matter.Body[] = [];
+  private rotatorCtrl: RotatingObstacleController | null = null;
+  private shortcutCtrl: ShortcutGateController | null = null;
   private tanks = new Map<string, TankState>();
   private lastSpawnIndices = new Map<string, number>();
   private bullets: BulletSimState[] = [];
@@ -319,6 +327,15 @@ export class TankMode implements IGameMode {
     this.winnerText = undefined;
 
     this.buildArenaWalls();
+    this.rotatorCtrl = new RotatingObstacleController(
+      this.mapDef.rotators ?? [],
+      this.engine.world
+    );
+    this.shortcutCtrl = new ShortcutGateController(
+      this.mapDef.shortcutGates ?? [],
+      this.mapDef.shortcutConfig,
+      this.engine.world
+    );
     this.spawnTanks(players);
   }
 
@@ -601,6 +618,18 @@ export class TankMode implements IGameMode {
     this.roundBanner = undefined;
     this.pendingRoundCheckMs = null;
 
+    this.rotatorCtrl?.destroy();
+    this.rotatorCtrl = new RotatingObstacleController(
+      this.mapDef.rotators ?? [],
+      this.engine.world
+    );
+    this.shortcutCtrl?.destroy();
+    this.shortcutCtrl = new ShortcutGateController(
+      this.mapDef.shortcutGates ?? [],
+      this.mapDef.shortcutConfig,
+      this.engine.world
+    );
+
     const spawns = this.mapDef.spawns;
     const assignedSpawns = this.assignRandomizedSpawns(Array.from(this.tanks.keys()));
     for (const tank of this.tanks.values()) {
@@ -777,12 +806,28 @@ export class TankMode implements IGameMode {
     let bx = tank.body.position.x + cosA * offset;
     let by = tank.body.position.y + sinA * offset;
 
+    let muzzleBlocked = false;
     for (const wall of this.walls) {
       if (testCircleVsWall(bx, by, radius + 0.5, wall) !== null) {
-        bx = tank.body.position.x;
-        by = tank.body.position.y;
+        muzzleBlocked = true;
         break;
       }
+    }
+    if (!muzzleBlocked) {
+      const dynamicPolys = [
+        ...(this.rotatorCtrl?.getActivePolygons() ?? []),
+        ...(this.shortcutCtrl?.getSolidPolygons() ?? []),
+      ];
+      for (const poly of dynamicPolys) {
+        if (collideCirclePolygon(bx, by, radius + 0.5, poly) !== null) {
+          muzzleBlocked = true;
+          break;
+        }
+      }
+    }
+    if (muzzleBlocked) {
+      bx = tank.body.position.x;
+      by = tank.body.position.y;
     }
 
     this.bulletSeq += 1;
@@ -799,6 +844,7 @@ export class TankMode implements IGameMode {
       speed,
       bounces: 0,
       maxBounces: TANK_CONFIG.maxBounces,
+      seamDebounceMs: 0,
       ageMs: 0,
       maxAgeMs,
       trail: [{ x: bx, y: by }],
@@ -812,8 +858,42 @@ export class TankMode implements IGameMode {
     });
   }
 
+  private resolveBulletWallHit(
+    b: BulletSimState,
+    nx: number,
+    ny: number
+  ): 'ignore' | 'bounced' | 'destroyed' {
+    const dot = b.vx * nx + b.vy * ny;
+    if (dot >= 0) return 'ignore';
+
+    // Ignore duplicate seam hit within 15ms of a bounce (prevents miter seams from double-counting)
+    if (b.seamDebounceMs <= 0) {
+      b.bounces += 1;
+      b.seamDebounceMs = 15;
+    }
+
+    if (b.bounces > b.maxBounces) {
+      this.stepEvents.push({ type: 'explosion', x: b.x, y: b.y });
+      return 'destroyed';
+    }
+
+    b.vx = b.vx - 2 * dot * nx;
+    b.vy = b.vy - 2 * dot * ny;
+    const len = Math.hypot(b.vx, b.vy) || 1;
+    b.vx = (b.vx / len) * b.speed;
+    b.vy = (b.vy / len) * b.speed;
+
+    b.trail.push({ x: b.x, y: b.y });
+    if (b.trail.length > MAX_TRAIL_VERTICES) {
+      b.trail.shift();
+    }
+    this.stepEvents.push({ type: 'bounce', x: b.x, y: b.y });
+    return 'bounced';
+  }
+
   /**
-   * Swept circle solver against AABB borders, circles, capsules, and irregular rock polygons.
+   * Swept circle solver against AABB borders, circles, capsules, irregular rock polygons,
+   * and dynamic rotating/shortcut polygons.
    */
   private stepBullets(dtMs: number): void {
     if (this.bullets.length === 0) return;
@@ -826,6 +906,10 @@ export class TankMode implements IGameMode {
     const subDtSec = dtSec / substeps;
     const subDtMs = dtMs / substeps;
     const tankRadius = TANK_CONFIG.radius;
+    const dynamicPolys: Vec2[][] = [
+      ...(this.rotatorCtrl?.getActivePolygons() ?? []),
+      ...(this.shortcutCtrl?.getSolidPolygons() ?? []),
+    ];
 
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
@@ -833,6 +917,9 @@ export class TankMode implements IGameMode {
 
       for (let s = 0; s < substeps; s++) {
         b.ageMs += subDtMs;
+        if (b.seamDebounceMs > 0) {
+          b.seamDebounceMs = Math.max(0, b.seamDebounceMs - subDtMs);
+        }
         if (b.ageMs >= b.maxAgeMs) {
           destroyed = true;
           break;
@@ -841,33 +928,33 @@ export class TankMode implements IGameMode {
         b.x += b.vx * subDtSec;
         b.y += b.vy * subDtSec;
 
+        let hitResolved = false;
+
         for (const wall of this.walls) {
           const hit = testCircleVsWall(b.x, b.y, b.radius, wall);
           if (!hit) continue;
 
           b.x = hit.cx + hit.nx * (b.radius + 0.5);
           b.y = hit.cy + hit.ny * (b.radius + 0.5);
-          b.bounces += 1;
+          const outcome = this.resolveBulletWallHit(b, hit.nx, hit.ny);
+          if (outcome === 'ignore') continue;
+          if (outcome === 'destroyed') destroyed = true;
+          hitResolved = true;
+          break;
+        }
 
-          if (b.bounces > b.maxBounces) {
-            destroyed = true;
-            this.stepEvents.push({ type: 'explosion', x: b.x, y: b.y });
+        if (!destroyed && !hitResolved) {
+          for (const poly of dynamicPolys) {
+            const hit = collideCirclePolygon(b.x, b.y, b.radius, poly);
+            if (!hit) continue;
+
+            b.x += hit.nx * (hit.pen + 0.5);
+            b.y += hit.ny * (hit.pen + 0.5);
+            const outcome = this.resolveBulletWallHit(b, hit.nx, hit.ny);
+            if (outcome === 'ignore') continue;
+            if (outcome === 'destroyed') destroyed = true;
             break;
           }
-
-          const dot = b.vx * hit.nx + b.vy * hit.ny;
-          b.vx = b.vx - 2 * dot * hit.nx;
-          b.vy = b.vy - 2 * dot * hit.ny;
-          const len = Math.hypot(b.vx, b.vy) || 1;
-          b.vx = (b.vx / len) * b.speed;
-          b.vy = (b.vy / len) * b.speed;
-
-          b.trail.push({ x: b.x, y: b.y });
-          if (b.trail.length > MAX_TRAIL_VERTICES) {
-            b.trail.shift();
-          }
-          this.stepEvents.push({ type: 'bounce', x: b.x, y: b.y });
-          break;
         }
 
         if (destroyed) {
@@ -934,6 +1021,20 @@ export class TankMode implements IGameMode {
       angle: t.angle,
       alive: t.alive,
     };
+  }
+
+  setTankPoseForTest(playerId: string, x: number, y: number, angle: number): void {
+    const t = this.tanks.get(playerId);
+    if (!t) return;
+    t.angle = normalizeAngle(angle);
+    t.driveVx = 0;
+    t.driveVy = 0;
+    t.knockbackVx = 0;
+    t.knockbackVy = 0;
+    t.knockbackSpinRemaining = 0;
+    Matter.Body.setPosition(t.body, { x, y });
+    Matter.Body.setVelocity(t.body, { x: 0, y: 0 });
+    Matter.Body.setAngle(t.body, t.angle);
   }
 
   step(dtMs: number): GameEvent[] {
@@ -1040,6 +1141,15 @@ export class TankMode implements IGameMode {
       }
     }
 
+    if (!this.roundBanner) {
+      const aliveBodies: Matter.Body[] = [];
+      for (const tank of this.tanks.values()) {
+        if (tank.alive) aliveBodies.push(tank.body);
+      }
+      this.rotatorCtrl?.step(dtSec, aliveBodies, TANK_CONFIG.radius);
+      this.shortcutCtrl?.step(dtMs, aliveBodies, TANK_CONFIG.radius);
+    }
+
     Matter.Engine.update(this.engine, dtMs);
 
     // Sync drive velocity to post-collision body velocity (preserving wall slide & stop)
@@ -1137,6 +1247,12 @@ export class TankMode implements IGameMode {
       winnerText: this.winnerText,
       roundBanner: this.roundBanner,
       mapId: this.mapDef.id,
+      tankMapState: {
+        mapId: this.mapDef.id,
+        theme: this.mapDef.theme ?? 'desert',
+        rotators: this.rotatorCtrl?.getSnapshotState() ?? [],
+        gates: this.shortcutCtrl?.getSnapshotState() ?? [],
+      },
       winScore: this.winScore,
       reloadDurationMs: this.reloadDurationMs,
       tankSpeed: this.speedMultiplier,
@@ -1154,6 +1270,10 @@ export class TankMode implements IGameMode {
   }
 
   destroy(): void {
+    this.rotatorCtrl?.destroy();
+    this.rotatorCtrl = null;
+    this.shortcutCtrl?.destroy();
+    this.shortcutCtrl = null;
     if (this.engine) {
       Matter.Composite.clear(this.engine.world, false);
       Matter.Engine.clear(this.engine);

@@ -5,6 +5,7 @@ import {
   polygonCentroid,
   TANK_CONFIG,
   TANK_MAPS,
+  transformPolygon,
   type EntityState,
   type GameSnapshot,
   type PlayerInfo,
@@ -399,7 +400,36 @@ export class TankBotAI {
 
     const mapId = ((snapshot.mapId as TankMapId | undefined) ?? settings.tankMap) as TankMapId;
     const mapDef = TANK_MAPS[mapId] ?? TANK_MAPS.rocks;
-    const obstacles = mapDef.obstacles;
+    let obstacles: ReadonlyArray<TankObstacleDef> = mapDef.obstacles;
+    if (
+      snapshot.tankMapState &&
+      (snapshot.tankMapState.rotators.length > 0 || snapshot.tankMapState.gates.length > 0)
+    ) {
+      const dynamicObstacles: TankObstacleDef[] = [];
+      for (const r of snapshot.tankMapState.rotators) {
+        for (let k = 0; k < r.localPolygons.length; k++) {
+          dynamicObstacles.push({
+            id: `${r.id}_poly_${k}`,
+            kind: 'poly',
+            style: 'stone',
+            points: transformPolygon(r.localPolygons[k], r.pivot, r.angle),
+          });
+        }
+      }
+      for (const g of snapshot.tankMapState.gates) {
+        if (g.phase === 'closed' || g.phase === 'opening') {
+          dynamicObstacles.push({
+            id: g.id,
+            kind: 'poly',
+            style: 'stone',
+            points: g.polygon,
+          });
+        }
+      }
+      if (dynamicObstacles.length > 0) {
+        obstacles = [...mapDef.obstacles, ...dynamicObstacles];
+      }
+    }
     const teamMode = snapshot.teamMode ?? settings.tankTeamMode;
 
     // Periodic strafe-direction switch every 2.5-4.5s for organic movement
