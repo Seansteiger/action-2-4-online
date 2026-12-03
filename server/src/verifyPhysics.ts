@@ -7,6 +7,16 @@ import {
   buildTaperedCapsuleVertices,
   collideCirclePolygon,
   DEFAULT_ROOM_SETTINGS,
+  ROYALE_CONFIG,
+  ROYALE_GATES,
+  ROYALE_INITIAL_BARRELS,
+  ROYALE_INITIAL_CRATES,
+  ROYALE_MAX_PLAYERS,
+  ROYALE_OBSTACLES,
+  ROYALE_RIM_VERTICES,
+  ROYALE_ROTATORS,
+  ROYALE_SPAWNS,
+  buildRimWallPolygons,
   DEFAULT_TANK_CUSTOMIZATION,
   MAX_PLAYERS,
   distanceToTrackCenterline,
@@ -21,6 +31,7 @@ import {
   SOCCER_GOAL_HEIGHTS,
   SOCCER_CONFIG,
   SOCKET_EVENTS,
+  traceSniperLaser,
   TANK_CONFIG,
   TANK_DEFAULT_SPEED,
   TANK_MAPS,
@@ -2367,6 +2378,100 @@ function testColorsAndTankCustomization(): void {
   console.log('[PASS] 20 Colors & Tank Customization: RoomManager validation, partial merge, bot presets & snapshot propagation verified');
 }
 
+function testRoyaleRoomCapacity(): void {
+  const mocks = createMockServer();
+  const manager = new RoomManager(mocks.io);
+  manager.createRoom('royale-host', 'Host');
+  manager.selectMode('royale-host', 'royale');
+  const code = mocks.roomStates.at(-1)!.code;
+  for (let i = 0; i < ROYALE_MAX_PLAYERS - 1; i++) manager.addBot('royale-host');
+  assert.equal(mocks.roomStates.at(-1)!.players.length, 10);
+  manager.joinRoom('royale-guest', code, 'Guest');
+  assert.equal(mocks.roomStates.at(-1)!.players.length, 10);
+  assert.match(mocks.errors.at(-1) ?? '', /maximum 10/);
+  manager.selectMode('royale-host', 'tank');
+  assert.equal(mocks.roomStates.at(-1)!.mode, 'tank');
+  assert.equal(mocks.roomStates.at(-1)!.players.length, MAX_PLAYERS);
+
+  const humanMocks = createMockServer();
+  const humanManager = new RoomManager(humanMocks.io);
+  humanManager.createRoom('human-host', 'Host');
+  humanManager.selectMode('human-host', 'royale');
+  const humanCode = humanMocks.roomStates.at(-1)!.code;
+  for (let i = 0; i < 6; i++) humanManager.joinRoom(`human-${i}`, humanCode, `Human ${i}`);
+  for (let i = 0; i < 3; i++) humanManager.addBot('human-host');
+  humanManager.selectMode('human-host', 'tank');
+  assert.equal(humanMocks.roomStates.at(-1)!.mode, 'royale');
+  assert.match(humanMocks.errors.at(-1) ?? '', /Remove extra players/);
+  console.log('[PASS] Royale room capacity: ten-player cap, bot trimming, and human overflow rejection');
+}
+
+function testRoyaleMapAndSniperTrace(): void {
+  const inside = (point: Vec2): boolean => {
+    let contained = false;
+    for (let i = 0, j = ROYALE_RIM_VERTICES.length - 1; i < ROYALE_RIM_VERTICES.length; j = i++) {
+      const a = ROYALE_RIM_VERTICES[i], b = ROYALE_RIM_VERTICES[j];
+      if ((a.y > point.y) !== (b.y > point.y) &&
+        point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x) contained = !contained;
+    }
+    return contained;
+  };
+  const segmentDistance = (point: Vec2, a: Vec2, b: Vec2): number => {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((point.x-a.x)*dx+(point.y-a.y)*dy)/(dx*dx+dy*dy)));
+    return Math.hypot(point.x-a.x-dx*t,point.y-a.y-dy*t);
+  };
+  const polygonDistance = (point: Vec2, polygon: ReadonlyArray<Vec2>): number => {
+    if (pointInConvexPoly(point.x,point.y,polygon)) return 0;
+    return Math.min(...polygon.map((a,i)=>segmentDistance(point,a,polygon[(i+1)%polygon.length])));
+  };
+  assert.equal(ROYALE_SPAWNS.length, 10);
+  assert.ok(ROYALE_SPAWNS.every(inside), 'Every Royale spawn must be within the rim');
+  const rimWalls = buildRimWallPolygons(ROYALE_RIM_VERTICES);
+  const gear = ROYALE_ROTATORS[0];
+  const gearRadius = Math.hypot(130, 130) + 18;
+  for (const spawn of ROYALE_SPAWNS) {
+    const staticClearance = [...rimWalls, ...ROYALE_OBSTACLES.map((obstacle) => obstacle.points)]
+      .reduce((clearance, polygon) => Math.min(clearance, polygonDistance(spawn, polygon)), Infinity);
+    assert.ok(staticClearance >= 42, `Spawn clearance from walls below 42px: ${JSON.stringify(spawn)} (${staticClearance})`);
+    assert.ok(Math.hypot(spawn.x-gear.pivot.x,spawn.y-gear.pivot.y)-gearRadius >= 42, 'Spawn overlaps Foundry Gear');
+    for (const gate of ROYALE_GATES) assert.ok(polygonDistance(spawn,gate.polygon)>=42,'Spawn overlaps a Citadel gate');
+    for (const crate of ROYALE_INITIAL_CRATES) assert.ok(Math.hypot(spawn.x-crate.x,spawn.y-crate.y)-crate.size/Math.SQRT2>=42,'Spawn overlaps a crate');
+    for (const barrel of ROYALE_INITIAL_BARRELS) assert.ok(Math.hypot(spawn.x-barrel.x,spawn.y-barrel.y)-barrel.radius>=42,'Spawn overlaps a barrel');
+  }
+  const trace = traceSniperLaser(0,0,0,ROYALE_CONFIG.sniperBulletRange,ROYALE_CONFIG.sniperLaserBouncePreviewPx,[
+    [{x:100,y:-100},{x:120,y:-100},{x:120,y:100},{x:100,y:100}],
+  ]);
+  assert.equal(trace.segments.length,2,'A reflected sniper ray should include its preview stub');
+  assert.equal(trace.hitPoint?.x,100);
+  assert.ok(Math.abs(Math.hypot(trace.segments[1].x2-trace.segments[1].x1,trace.segments[1].y2-trace.segments[1].y1)-185)<0.01);
+  console.log('[PASS] Scorched Basin geometry: rim, 10 clear spawns, and shared reflected sniper laser');
+}
+
+function testRoyaleBotSimulation(): void {
+  const { io } = createMockServer();
+  const bots = makePlayers(ROYALE_MAX_PLAYERS).map((player) => ({ ...player, isBot: true }));
+  const loop = new GameLoop(io, 'ROY', 'royale', bots, makeTankSettings());
+  const initial = loop.stepHeadlessForTest(1)!;
+  const final = loop.stepHeadlessForTest(400)!;
+  assert.equal(final.mode, 'royale');
+  assert.equal(final.entities.filter((entity) => entity.kind === 'tank').length, ROYALE_MAX_PLAYERS);
+  assert.ok(final.royaleState);
+  assert.ok(final.royaleState!.zone.phaseTimeLeftSec < initial.royaleState!.zone.phaseTimeLeftSec);
+  for (const entity of final.entities) {
+    assert.ok(Number.isFinite(entity.x) && Number.isFinite(entity.y));
+    assert.ok(Number.isFinite(entity.vx) && Number.isFinite(entity.vy));
+  }
+  const telegraph = loop.stepHeadlessForTest(250)!.royaleState!.supplyTelegraphs[0];
+  assert.ok(telegraph, 'The first supply drop should telegraph before landing');
+  assert.equal(telegraph.x, 1700);
+  assert.equal(telegraph.y, 1100);
+  const landed = loop.stepHeadlessForTest(250)!.royaleState!;
+  assert.ok(landed.pickups.some((pickup) => pickup.isSupplyDrop), 'The telegraphed supply drop should land');
+  loop.destroy();
+  console.log('[PASS] Royale headless simulation: ten bots, storm progression, supply telegraph, and finite snapshots');
+}
+
 testTankTreadControls();
 testBulletBounceAndDestroy();
 testReloadTimer();
@@ -2394,4 +2499,7 @@ testXCutterSeamDebounce();
 testTankPlaylistStageRotation();
 testTankRandomStageRotation();
 testColorsAndTankCustomization();
+testRoyaleRoomCapacity();
+testRoyaleMapAndSniperTrace();
+testRoyaleBotSimulation();
 console.log('ALL VERIFICATION CHECKS PASSED');

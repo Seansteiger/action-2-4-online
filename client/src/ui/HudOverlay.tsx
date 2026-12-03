@@ -17,6 +17,7 @@ export interface HudOverlayProps {
   room: RoomState;
   snapshot: GameSnapshot | null;
   localPlayerId: string | null;
+  spectatorTargetId?: string | null;
   pingMs?: number | null;
   onOpenSettings: () => void;
   onLeaveRoom?: () => void;
@@ -116,6 +117,7 @@ export function HudOverlay({
   room,
   snapshot,
   localPlayerId,
+  spectatorTargetId = null,
   pingMs = null,
   onOpenSettings,
   onLeaveRoom,
@@ -341,6 +343,57 @@ export function HudOverlay({
               )}
             </div>
           )}
+
+          {mode === 'royale' && snapshot?.royaleState && (() => {
+            const ownTank = snapshot.entities.find(
+              (entity) => entity.kind === 'tank' && entity.ownerId === localPlayerId
+            );
+            const loadout = ownTank?.hasSniper
+              ? 'SNIPER READY'
+              : ownTank?.hasShield
+                ? 'SHIELD'
+                : ownTank?.hasSuperRicochet
+                  ? '3× RICOCHET'
+                  : ownTank?.gadget === 'emp_mine'
+                    ? 'EMP MINE [E]'
+                    : ownTank?.gadget === 'decoy_flare'
+                      ? 'DECOY [E]'
+                      : 'STANDARD';
+            const spectating = ownTank?.hp === 0;
+            const followedTank =
+              snapshot.entities.find(
+                (entity) => entity.kind === 'tank' && (entity.ownerId ?? entity.id) === spectatorTargetId
+              ) ??
+              snapshot.entities.find((entity) => entity.kind === 'tank' && entity.hp !== 0);
+            return (
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <span className="rounded-full border border-emerald-400/40 bg-emerald-950/60 px-3 py-1 text-xs font-black text-emerald-200">
+                  {snapshot.royaleState.aliveCount} ALIVE
+                </span>
+                <span className="rounded-full border border-amber-400/40 bg-amber-950/50 px-3 py-1 text-xs font-bold text-amber-100">
+                  {snapshot.scores[localPlayerId ?? ''] ?? 0} KILLS
+                </span>
+                <span className="rounded-full border border-cyan-400/35 bg-slate-950/65 px-3 py-1 text-[11px] font-bold text-cyan-100">
+                  {loadout}
+                </span>
+                <span className="rounded-full border border-white/20 bg-[#181715]/60 px-3 py-1 font-mono text-xs font-bold text-white">
+                  STORM {snapshot.royaleState.zone.phase + 1} · {Math.ceil(snapshot.royaleState.zone.phaseTimeLeftSec)}s
+                </span>
+                {spectating && followedTank && (
+                  <span className="basis-full text-center text-xs font-bold text-amber-100">
+                    Spectating {room.players.find((player) => player.id === followedTank.ownerId)?.name ?? 'Player'} · Tap / ← → to switch
+                  </span>
+                )}
+                <div className="pointer-events-none absolute right-3 top-12 flex max-w-[260px] flex-col items-end gap-1">
+                  {snapshot.royaleState.killFeed.slice(0, 3).map((item) => (
+                    <span key={item.id} className="rounded-md border border-white/15 bg-stone-950/70 px-2 py-1 text-[10px] font-semibold text-white" style={{ borderLeftColor: item.accentColor }}>
+                      {item.text}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           {mode === 'soccer' && (
             <>

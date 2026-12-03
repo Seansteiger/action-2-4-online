@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { type GameModeId, PLAYER_COLORS, type TankEmoteId } from '@action24/shared';
+import { type GameModeId, PLAYER_COLORS, type RoyaleGadgetKind, type TankEmoteId } from '@action24/shared';
 import { inputManager } from './InputManager';
 import { EmoteIcon, TANK_EMOTE_BY_ID, TANK_EMOTE_LIST } from './emoteMeta';
 import {
@@ -51,6 +51,7 @@ export interface MobileControlsProps {
   previewMode?: boolean;
   paused?: boolean;
   fireDisabled?: boolean;
+  activeGadget?: RoyaleGadgetKind | null;
   canEmote?: boolean;
   onTriggerEmote?: (emote: TankEmoteId) => void;
   onCloseCustomize?: () => void;
@@ -536,6 +537,7 @@ export function MobileControls({
   previewMode = false,
   paused = false,
   fireDisabled = false,
+  activeGadget = null,
   canEmote = false,
   onTriggerEmote,
   onCloseCustomize,
@@ -594,10 +596,10 @@ export function MobileControls({
   const customizing = isCustomizing || previewMode;
   const showDrivingClusters =
     (isTouchDevice || forceShow || customizing) && (previewMode || mode !== 'soccer');
-  const showTankClusters = showDrivingClusters && (previewMode || mode === 'tank');
+  const showTankClusters = showDrivingClusters && (previewMode || mode === 'tank' || mode === 'royale');
   const showRaceClusters = showDrivingClusters && !previewMode && mode === 'race';
   const showEmoteClusters =
-    mode === 'tank' &&
+    (mode === 'tank' || mode === 'royale') &&
     (customizing ||
       (Boolean(canEmote) && (layout.showEmoteMenuButton || layout.quickEmotes.length > 0)));
   const showEmoteCustomizer = customizing && mode === 'tank';
@@ -747,6 +749,7 @@ export function MobileControls({
     inputManager.setTankThrottle(0);
     inputManager.setRaceSteer(0);
     inputManager.setVirtualAction(false);
+    inputManager.setVirtualGadget(false);
   }, []);
 
   useEffect(() => {
@@ -1713,6 +1716,20 @@ export function MobileControls({
                 {isReloaded ? 'FIRE' : `${Math.round(clampedReload * 100)}%`}
               </span>
             </TouchActionButton>
+            {mode === 'royale' && activeGadget && (
+              <TouchActionButton
+                ariaLabel={activeGadget === 'emp_mine' ? 'Deploy EMP mine' : 'Launch decoy flare'}
+                pressed={false}
+                onPressChange={inputManager.setVirtualGadget.bind(inputManager)}
+                disabled={customizing || paused}
+                accentColor="#22D3EE"
+                styleTokens={tokens}
+                shape="circle"
+                className="mt-1 h-12 w-12 self-end border border-cyan-300/70 bg-cyan-950/85 text-[9px] font-black tracking-wide text-cyan-100"
+              >
+                {activeGadget === 'emp_mine' ? 'EMP' : 'DECOY'}
+              </TouchActionButton>
+            )}
           </div>
         </>
       )}

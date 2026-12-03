@@ -21,8 +21,10 @@ import {
   type ServerToClientEvents,
 } from '@action24/shared';
 import { TankBotAI } from './TankBotAI.js';
+import { RoyaleBotAI } from './RoyaleBotAI.js';
 import type { IGameMode } from './modes/IGameMode.js';
 import { RaceMode } from './modes/RaceMode.js';
+import { RoyaleMode } from './modes/RoyaleMode.js';
 import { SoccerMode } from './modes/SoccerMode.js';
 import { TankMode } from './modes/TankMode.js';
 
@@ -62,6 +64,8 @@ function createModeInstance(modeId: GameModeId): IGameMode {
       return new SoccerMode();
     case 'race':
       return new RaceMode();
+    case 'royale':
+      return new RoyaleMode();
   }
 }
 
@@ -89,6 +93,7 @@ export class GameLoop {
   private lastSnapshot: GameSnapshot | null = null;
   private botSeq = 0;
   private readonly tankBotAI = new TankBotAI();
+  private readonly royaleBotAI = new RoyaleBotAI();
   private readonly botFlickSeq = new Map<string, number>();
   private readonly botFlickTimer = new Map<string, number>();
 
@@ -138,7 +143,7 @@ export class GameLoop {
 
     const initialSnapshot = this.buildSnapshot([{ type: 'countdown' }]);
     this.lastSnapshot = initialSnapshot;
-    this.io.to(this.roomCode).emit(SOCKET_EVENTS.GAME_SNAPSHOT, initialSnapshot);
+    this.emitSnapshot(initialSnapshot);
 
     this.scheduleNextWake();
   }
@@ -173,6 +178,7 @@ export class GameLoop {
         typeof input.flickSeq === 'number' && Number.isFinite(input.flickSeq)
           ? input.flickSeq
           : undefined,
+      gadget: Boolean(input.gadget),
     });
   }
 
@@ -199,7 +205,7 @@ export class GameLoop {
     const finalSnapshot = this.buildSnapshot([], winnerText);
     this.pendingEvents = [];
     this.lastSnapshot = finalSnapshot;
-    this.io.to(this.roomCode).emit(SOCKET_EVENTS.GAME_SNAPSHOT, finalSnapshot);
+    this.emitSnapshot(finalSnapshot);
     this.callbacks.onGameOver?.(finalSnapshot.scores, winnerText);
   }
 
@@ -251,6 +257,9 @@ export class GameLoop {
       if (this.mode instanceof TankMode) {
         this.mode.stepCountdown(PHYSICS_TICK_MS);
       }
+      if (this.mode instanceof RoyaleMode) {
+        this.mode.stepCountdown(PHYSICS_TICK_MS);
+      }
 
       this.countdownTicks += 1;
       const elapsedSec = Math.floor(this.countdownTicks / PHYSICS_TICK_HZ);
@@ -292,7 +301,7 @@ export class GameLoop {
       const finalSnapshot = this.buildSnapshot(this.pendingEvents, overResult.winnerText);
       this.pendingEvents = [];
       this.lastSnapshot = finalSnapshot;
-      this.io.to(this.roomCode).emit(SOCKET_EVENTS.GAME_SNAPSHOT, finalSnapshot);
+      this.emitSnapshot(finalSnapshot);
       this.callbacks.onGameOver?.(finalSnapshot.scores, finalSnapshot.winnerText);
       return;
     }
@@ -309,6 +318,21 @@ export class GameLoop {
     this.pendingEvents = [];
     const snapshot = this.buildSnapshot(eventsToSend);
     this.lastSnapshot = snapshot;
+    this.emitSnapshot(snapshot);
+  }
+
+  private emitSnapshot(snapshot: GameSnapshot): void {
+    if (typeof this.mode.getSnapshotForPlayer === 'function') {
+      for (const player of this.players) {
+        if (!player.isBot && player.connected) {
+          this.io.to(player.id).emit(
+            SOCKET_EVENTS.GAME_SNAPSHOT,
+            this.mode.getSnapshotForPlayer(player.id, snapshot)
+          );
+        }
+      }
+      return;
+    }
     this.io.to(this.roomCode).emit(SOCKET_EVENTS.GAME_SNAPSHOT, snapshot);
   }
 
@@ -367,6 +391,8 @@ export class GameLoop {
         return this.computeSoccerBotInput(bot, snapshot);
       case 'race':
         return this.computeRaceBotInput(bot, snapshot);
+      case 'royale':
+        return this.royaleBotAI.computeInput(bot, snapshot, this.botSeq);
     }
   }
 

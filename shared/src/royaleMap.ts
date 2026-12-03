@@ -191,8 +191,8 @@ export const ROYALE_GATES: readonly ShortcutGateDef[] = [
 export const ROYALE_SPAWNS = [
   {x:700,y:180,angle:Math.PI/2},{x:1250,y:380,angle:Math.PI},
   {x:2700,y:190,angle:Math.PI/2},{x:3170,y:500,angle:Math.PI},
-  {x:3200,y:1770,angle:-Math.PI/2},{x:2700,y:2020,angle:-Math.PI/2},
-  {x:1200,y:2020,angle:-Math.PI/2},{x:300,y:1790,angle:0},
+  {x:3090,y:1770,angle:-Math.PI/2},{x:2700,y:2020,angle:-Math.PI/2},
+  {x:1200,y:2020,angle:-Math.PI/2},  {x:300,y:1700,angle:0},
   {x:260,y:750,angle:0},{x:2050,y:195,angle:Math.PI/2},
 ] as const;
 
