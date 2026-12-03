@@ -505,6 +505,7 @@ export class RoomManager {
     if (host) {
       host.ready = true;
     }
+    this.assignBalancedTeams(room);
 
     const unreadyHumans = room.players.filter(
       (p) => !p.isBot && p.id !== room.hostId && p.connected && !p.ready
@@ -568,6 +569,7 @@ export class RoomManager {
       player.score = 0;
       player.ready = true;
     }
+    this.assignBalancedTeams(room);
 
     room.phase = 'lobby';
     this.emitRoomState(room);
@@ -593,9 +595,8 @@ export class RoomManager {
     room.voicePeers.delete(targetPlayerId);
     room.lastEmoteAt.delete(targetPlayerId);
     room.lastChatAt.delete(targetPlayerId);
-    this.assignBalancedTeams(room);
-    for (const player of room.players) {
-      room.loop?.setPlayerTeam(player.id, player.team);
+    if (room.phase === 'lobby') {
+      this.assignBalancedTeams(room);
     }
 
     this.emitRoomState(room);
@@ -626,7 +627,9 @@ export class RoomManager {
     } else {
       player.connected = false;
     }
-    this.assignBalancedTeams(room);
+    if (room.phase === 'lobby') {
+      this.assignBalancedTeams(room);
+    }
 
     const connectedHumans = room.players.filter((p) => !p.isBot && p.connected);
     if (connectedHumans.length === 0) {
@@ -708,9 +711,11 @@ export class RoomManager {
       timestamp: now,
     };
 
-    room.chatMessages.push(message);
-    if (room.chatMessages.length > 40) {
-      room.chatMessages.splice(0, room.chatMessages.length - 40);
+    if (room.phase === 'lobby') {
+      room.chatMessages.push(message);
+      if (room.chatMessages.length > 40) {
+        room.chatMessages.splice(0, room.chatMessages.length - 40);
+      }
     }
     this.io.to(room.code).emit(SOCKET_EVENTS.ROOM_CHAT_MESSAGE, message);
   }

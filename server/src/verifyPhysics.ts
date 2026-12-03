@@ -668,21 +668,83 @@ function testRoomManagerAddBot(): void {
   console.log('[PASS] RoomManager addBot & settings: bots added immediately, marked ready, room:state broadcast');
 }
 
-function testActiveTeamReassignment(): void {
-  const { io } = createMockServer();
-  const loop = new GameLoop(
-    io,
-    'TEAM_TEST',
-    'tank',
-    makePlayers(3),
-    makeTankSettings({ tankTeamMode: true })
+function testMidMatchKickPreservesTeams(): void {
+  const lobbyMocks = createMockServer();
+  const lobbyManager = new RoomManager(lobbyMocks.io);
+  lobbyManager.createRoom('host-lobby', 'Host');
+  const lobbyCode = lobbyMocks.roomStates.at(-1)!.code;
+  lobbyManager.joinRoom('lobby-p2', lobbyCode, 'Player 2');
+  lobbyManager.joinRoom('lobby-p3', lobbyCode, 'Player 3');
+  lobbyManager.kickPlayer('host-lobby', 'lobby-p2');
+  const lobbyPlayers = lobbyMocks.roomStates.at(-1)!.players;
+  assert.equal(lobbyPlayers.length, 2);
+  assert.equal(lobbyPlayers[0].team, 0);
+  assert.equal(lobbyPlayers[1].team, 1, 'Lobby kicks should rebalance remaining teams');
+  lobbyManager.handleDisconnect('host-lobby');
+
+  const activeMocks = createMockServer();
+  const activeManager = new RoomManager(activeMocks.io);
+  activeManager.createRoom('host-active', 'Host');
+  const activeCode = activeMocks.roomStates.at(-1)!.code;
+  activeManager.joinRoom('active-p2', activeCode, 'Player 2');
+  activeManager.joinRoom('active-p3', activeCode, 'Player 3');
+  activeManager.joinRoom('active-p4', activeCode, 'Player 4');
+  activeManager.updateSettings('host-active', { tankTeamMode: true });
+  for (const id of ['active-p2', 'active-p3', 'active-p4']) activeManager.toggleReady(id);
+  activeManager.startGame('host-active');
+
+  const initialTeams = new Map(
+    activeMocks.roomStates.at(-1)!.players.map((player) => [player.id, player.team])
   );
-  loop.setPlayerTeam('p2', 0);
-  const snapshot = loop.stepHeadlessForTest(1);
-  const player = snapshot?.entities.find((entity) => entity.id === 'p2');
-  assert.equal(player?.team, 0, 'Active mode snapshots must reflect a rebalanced player team');
-  loop.destroy();
-  console.log('[PASS] Active Team Reassignment: running GameLoop reflects post-kick team changes');
+  const activeRoom = (
+    activeManager as unknown as {
+      rooms: Map<string, { loop: GameLoop | null; chatMessages: unknown[] }>;
+    }
+  ).rooms.get(activeCode)!;
+  const archivedChatCount = activeRoom.chatMessages.length;
+  activeManager.sendChat('host-active', 'active spectator message');
+  assert.equal(
+    activeRoom.chatMessages.length,
+    archivedChatCount,
+    'In-match chat must not be added to persistent lobby history'
+  );
+  assert.ok(
+    activeMocks.emissions.some((entry) =>
+      entry.event === SOCKET_EVENTS.ROOM_CHAT_MESSAGE &&
+      entry.target === activeCode &&
+      (entry.payload as { text?: string }).text === 'active spectator message'
+    ),
+    'In-match chat should still broadcast to the room'
+  );
+
+  activeManager.kickPlayer('host-active', 'active-p2');
+  const remaining = activeMocks.roomStates.at(-1)!.players;
+  assert.deepEqual(
+    remaining.map((player) => [player.id, player.team]),
+    ['host-active', 'active-p3', 'active-p4'].map((id) => [id, initialTeams.get(id)]),
+    'Active-match kicks must preserve the remaining RoomState team assignments'
+  );
+  const activeSnapshot = activeRoom.loop!.stepHeadlessForTest(1)!;
+  for (const id of ['active-p3', 'active-p4']) {
+    assert.equal(
+      activeSnapshot.entities.find((entity) => entity.id === id)?.team,
+      initialTeams.get(id),
+      'Active GameSnapshot teams must remain unchanged after a kick'
+    );
+  }
+  activeManager.handleDisconnect('active-p3');
+  for (const player of activeMocks.roomStates.at(-1)!.players) {
+    assert.equal(
+      player.team,
+      initialTeams.get(player.id),
+      'Active disconnects must preserve remaining RoomState team assignments'
+    );
+  }
+
+  for (const id of ['host-active', 'active-p3', 'active-p4']) {
+    activeManager.handleDisconnect(id);
+  }
+  console.log('[PASS] Mid-Match Kicks: lobby teams rebalance, active teams remain stable, and chat history stays lobby-only');
 }
 
 function testRaceBarriersAndSpawns(): void {
@@ -2030,6 +2092,41 @@ function triggerDeterministicTankRoundWin(
   return { bannerSnap, nextRoundSnap, nextSeq: seq };
 }
 
+function testTankKickDuringRoundEnd(): void {
+  const mode = new TankMode();
+  mode.init(makePlayers(3), makeTankSettings({ tankMap: 'rocks', tankWinScore: 5 }));
+  mode.setTankAliveForTest('p2', false);
+  mode.setTankAliveForTest('p3', false);
+  mode.removePlayer('p2');
+  mode.step(PHYSICS_TICK_MS);
+
+  const banner = mode.getSnapshot(1, 'playing', 0);
+  assert.ok(banner.roundBanner, 'Two eliminated players should leave a one-survivor round banner');
+  const scoreBeforeKick = banner.scores.p1;
+  mode.removePlayer('p3');
+
+  for (let tick = 0; tick < 179; tick++) mode.step(PHYSICS_TICK_MS);
+  const beforeTimerExpiry = mode.getSnapshot(180, 'playing', 0);
+  assert.ok(beforeTimerExpiry.roundBanner, 'A kick must not reset or prematurely end the 3000ms banner');
+  assert.equal(
+    beforeTimerExpiry.scores.p1,
+    scoreBeforeKick,
+    'Removing a player during the banner must not award a duplicate point'
+  );
+
+  mode.step(PHYSICS_TICK_MS);
+  if (mode.getSnapshot(181, 'playing', 0).roundBanner) {
+    mode.step(PHYSICS_TICK_MS);
+  }
+  assert.equal(
+    mode.getSnapshot(181, 'playing', 0).roundBanner,
+    undefined,
+    'The next round should begin when the original 3000ms pause expires'
+  );
+  mode.destroy();
+  console.log('[PASS] Tank Kick During Round End: no duplicate score or pause reset during the 3000ms banner');
+}
+
 function testTankPlaylistStageRotation(): void {
   const playlist: TankMapId[] = ['octagon', 'corner_chutes', 'slant_alley'];
   const players = makePlayers(2);
@@ -2277,7 +2374,7 @@ testSelfBulletKnockback();
 testAllTankMapsAndTracks();
 testLerpAngle();
 testRoomManagerAddBot();
-testActiveTeamReassignment();
+testMidMatchKickPreservesTeams();
 testRaceBarriersAndSpawns();
 testSoccerGoalSizes();
 testTank2v2FriendlyFire();
@@ -2289,6 +2386,7 @@ testTankWinGameOverTick();
 testCreativeTankBotAI();
 testTankSpeedSettingAndScaling();
 testTankRandomizedSpawns();
+testTankKickDuringRoundEnd();
 testPolygonMathHelpers();
 testCornerChutesRotator();
 testSlantAlleyShortcutGates();

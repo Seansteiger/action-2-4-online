@@ -904,7 +904,9 @@ export class TankMode implements IGameMode {
     this.tanks.delete(playerId);
     this.lastSpawnIndices.delete(playerId);
     this.bullets = this.bullets.filter((bullet) => bullet.ownerId !== playerId);
-    this.pendingRoundCheckMs = 0;
+    if (!this.winnerText && this.roundPauseTimerMs <= 0 && !this.roundBanner) {
+      this.pendingRoundCheckMs = 0;
+    }
   }
 
   private spawnBullet(tank: TankState): void {
@@ -1160,6 +1162,13 @@ export class TankMode implements IGameMode {
     Matter.Body.setAngle(t.body, t.angle);
   }
 
+  setTankAliveForTest(playerId: string, alive: boolean): void {
+    const tank = this.tanks.get(playerId);
+    if (tank) {
+      tank.alive = alive;
+    }
+  }
+
   stepCountdown(dtMs: number): void {
     this.rotatorCtrl?.step(dtMs / 1000, [], TANK_CONFIG.radius);
   }
@@ -1295,7 +1304,7 @@ export class TankMode implements IGameMode {
       this.stepBullets(dtMs);
     }
 
-    if (this.pendingRoundCheckMs !== null) {
+    if (!roundEndWindow && this.pendingRoundCheckMs !== null) {
       this.pendingRoundCheckMs -= dtMs;
       if (this.pendingRoundCheckMs <= 0) {
         this.pendingRoundCheckMs = null;

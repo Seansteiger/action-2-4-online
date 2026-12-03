@@ -754,6 +754,12 @@ export function MobileControls({
   }, [mode, customizing, paused, clearAllInputs]);
 
   useEffect(() => {
+    if (!fireDisabled) return;
+    setTankFire(false);
+    inputManager.setVirtualAction(false);
+  }, [fireDisabled]);
+
+  useEffect(() => {
     const handleWindowBlur = () => {
       dragRef.current = null;
       clearAllInputs();
@@ -976,7 +982,7 @@ export function MobileControls({
   // --- Action Button Callbacks ---
   const handleFireChange = useCallback(
     (active: boolean) => {
-      if (customizing || paused || fireDisabled) return;
+      if (active && (customizing || paused || fireDisabled)) return;
       setTankFire(active);
       inputManager.setVirtualAction(active);
     },
@@ -1647,7 +1653,11 @@ export function MobileControls({
               variant="shoot"
               shape="circle"
               className={`w-[84px] h-[84px] sm:w-[92px] sm:h-[92px] transition-opacity duration-150 ${
-                isReloaded ? 'opacity-100' : 'opacity-85'
+                fireDisabled && !customizing
+                  ? 'opacity-45'
+                  : isReloaded
+                    ? 'opacity-100'
+                    : 'opacity-85'
               }`}
             >
               <svg
