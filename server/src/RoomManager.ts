@@ -49,6 +49,8 @@ const BOT_TANK_CUSTOMIZATIONS: readonly TankCustomization[] = [
   { hull: 'sleek', turret: 'sniper', pattern: 'chevron', accent: 'cyan' },
   { hull: 'compact', turret: 'hex', pattern: 'camo', accent: 'lime' },
   { hull: 'standard', turret: 'classic', pattern: 'solid', accent: 'white' },
+  { hull: 'heavy', turret: 'hex', pattern: 'chevron', accent: 'crimson' },
+  { hull: 'sleek', turret: 'twin', pattern: 'camo', accent: 'obsidian' },
 ];
 
 interface RoomRecord {
@@ -58,6 +60,7 @@ interface RoomRecord {
   phase: RoomPhase;
   settings: RoomSettings;
   players: PlayerInfo[];
+  chatMessages: ChatMessage[];
   loop: GameLoop | null;
   voicePeers: Map<string, VoicePeerState>;
   lastEmoteAt: Map<string, number>;
@@ -136,6 +139,7 @@ export class RoomManager {
         tankStageQueue: [...DEFAULT_ROOM_SETTINGS.tankStageQueue],
       },
       players: [hostPlayer],
+      chatMessages: [],
       loop: null,
       voicePeers: new Map(),
       lastEmoteAt: new Map(),
@@ -168,13 +172,13 @@ export class RoomManager {
       return;
     }
 
-    if (room.players.length >= MAX_PLAYERS) {
-      this.emitError(socketId, 'Room is full (maximum 4 players).');
+    if (this.socketToRoom.get(socketId) === normalizedCode) {
+      this.emitRoomState(room);
       return;
     }
 
-    if (this.socketToRoom.get(socketId) === normalizedCode) {
-      this.emitRoomState(room);
+    if (room.players.length >= MAX_PLAYERS) {
+      this.emitError(socketId, `Room is full (maximum ${MAX_PLAYERS} players).`);
       return;
     }
 
@@ -184,7 +188,7 @@ export class RoomManager {
 
     const slot = this.findLowestFreeSlot(room);
     if (slot === null) {
-      this.emitError(socketId, 'Room is full (maximum 4 players).');
+      this.emitError(socketId, `Room is full (maximum ${MAX_PLAYERS} players).`);
       return;
     }
 
@@ -213,7 +217,7 @@ export class RoomManager {
       name: sanitizeName(name, `Player ${slot + 1}`),
       slot,
       color,
-      team: (slot % 2) as 0 | 1,
+      team: 0,
       ready: false,
       score: 0,
       connected: true,
@@ -222,12 +226,16 @@ export class RoomManager {
 
     room.players.push(player);
     room.players.sort((a, b) => a.slot - b.slot);
+    this.assignBalancedTeams(room);
     this.socketToRoom.set(socketId, normalizedCode);
     this.io.sockets?.sockets?.get(socketId)?.join(normalizedCode);
     this.emitRoomState(room);
     this.io.to(socketId).emit(SOCKET_EVENTS.VOICE_PEERS, {
       peers: Array.from(room.voicePeers.values()),
     });
+    for (const message of room.chatMessages) {
+      this.io.to(socketId).emit(SOCKET_EVENTS.ROOM_CHAT_MESSAGE, message);
+    }
   }
 
   leaveRoom(socketId: string): void {
@@ -440,13 +448,13 @@ export class RoomManager {
     }
 
     if (room.players.length >= MAX_PLAYERS) {
-      this.emitError(socketId, 'Room is full (maximum 4 players).');
+      this.emitError(socketId, `Room is full (maximum ${MAX_PLAYERS} players).`);
       return;
     }
 
     const slot = this.findLowestFreeSlot(room);
     if (slot === null) {
-      this.emitError(socketId, 'Room is full (maximum 4 players).');
+      this.emitError(socketId, `Room is full (maximum ${MAX_PLAYERS} players).`);
       return;
     }
 
@@ -462,7 +470,7 @@ export class RoomManager {
       name: `Bot ${slot + 1}`,
       slot,
       color: botColor,
-      team: (slot % 2) as 0 | 1,
+      team: 0,
       ready: true,
       score: 0,
       connected: true,
@@ -472,6 +480,7 @@ export class RoomManager {
 
     room.players.push(bot);
     room.players.sort((a, b) => a.slot - b.slot);
+    this.assignBalancedTeams(room);
     this.io.sockets?.sockets?.get(socketId)?.join(room.code);
     this.emitRoomState(room);
   }
@@ -496,6 +505,7 @@ export class RoomManager {
     if (host) {
       host.ready = true;
     }
+    this.assignBalancedTeams(room);
 
     const unreadyHumans = room.players.filter(
       (p) => !p.isBot && p.id !== room.hostId && p.connected && !p.ready
@@ -559,9 +569,40 @@ export class RoomManager {
       player.score = 0;
       player.ready = true;
     }
+    this.assignBalancedTeams(room);
 
     room.phase = 'lobby';
     this.emitRoomState(room);
+  }
+
+  kickPlayer(hostSocketId: string, targetPlayerId: string): void {
+    const room = this.getRoomForSocket(hostSocketId);
+    if (!room || room.hostId !== hostSocketId || targetPlayerId === hostSocketId) return;
+
+    const target = room.players.find((player) => player.id === targetPlayerId);
+    if (!target) return;
+
+    if (!target.isBot) {
+      this.io.to(targetPlayerId).emit(SOCKET_EVENTS.ROOM_KICKED, {
+        reason: 'You were removed from the room by the host.',
+      });
+    }
+
+    this.socketToRoom.delete(targetPlayerId);
+    this.io.sockets?.sockets?.get(targetPlayerId)?.leave(room.code);
+    room.loop?.removePlayer(targetPlayerId);
+    room.players = room.players.filter((player) => player.id !== targetPlayerId);
+    room.voicePeers.delete(targetPlayerId);
+    room.lastEmoteAt.delete(targetPlayerId);
+    room.lastChatAt.delete(targetPlayerId);
+    if (room.phase === 'lobby') {
+      this.assignBalancedTeams(room);
+    }
+
+    this.emitRoomState(room);
+    this.io.to(room.code).emit(SOCKET_EVENTS.VOICE_PEERS, {
+      peers: Array.from(room.voicePeers.values()),
+    });
   }
 
   handleDisconnect(socketId: string): void {
@@ -585,6 +626,9 @@ export class RoomManager {
       room.players = room.players.filter((p) => p.id !== socketId);
     } else {
       player.connected = false;
+    }
+    if (room.phase === 'lobby') {
+      this.assignBalancedTeams(room);
     }
 
     const connectedHumans = room.players.filter((p) => !p.isBot && p.connected);
@@ -667,6 +711,12 @@ export class RoomManager {
       timestamp: now,
     };
 
+    if (room.phase === 'lobby') {
+      room.chatMessages.push(message);
+      if (room.chatMessages.length > 40) {
+        room.chatMessages.splice(0, room.chatMessages.length - 40);
+      }
+    }
     this.io.to(room.code).emit(SOCKET_EVENTS.ROOM_CHAT_MESSAGE, message);
   }
 
@@ -717,9 +767,18 @@ export class RoomManager {
     return this.rooms.get(code);
   }
 
-  private findLowestFreeSlot(room: RoomRecord): (0 | 1 | 2 | 3) | null {
+  private assignBalancedTeams(room: RoomRecord): void {
+    const counts: [number, number] = [0, 0];
+    for (const player of [...room.players].sort((a, b) => a.slot - b.slot)) {
+      const team = counts[0] < counts[1] ? 0 : counts[1] < counts[0] ? 1 : player.slot % 2;
+      player.team = team as 0 | 1;
+      counts[team] += 1;
+    }
+  }
+
+  private findLowestFreeSlot(room: RoomRecord): PlayerInfo['slot'] | null {
     const used = new Set(room.players.map((p) => p.slot));
-    for (const slot of [0, 1, 2, 3] as const) {
+    for (const slot of [0, 1, 2, 3, 4, 5] as const) {
       if (!used.has(slot)) return slot;
     }
     return null;

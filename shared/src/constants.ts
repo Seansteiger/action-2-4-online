@@ -4,7 +4,7 @@ export const PHYSICS_TICK_HZ = 60;
 export const PHYSICS_TICK_MS = 1000 / PHYSICS_TICK_HZ;
 export const SERVER_TICK_HZ = 30;
 export const SERVER_TICK_MS = 1000 / SERVER_TICK_HZ;
-export const MAX_PLAYERS = 4;
+export const MAX_PLAYERS = 6;
 export const MIN_PLAYERS = 2;
 
 export const PLAYER_COLORS = [
@@ -242,7 +242,7 @@ export const TANK_CONFIG = {
   maxBounces: 1,
   bulletMaxAgeMs: 5200,
   reloadDurationMs: 4000,
-  roundEndPauseMs: 1800,
+  roundEndPauseMs: 3000,
   defaultWinScore: 7,
   selfKnockbackSpeed: 7.0,
 } as const;

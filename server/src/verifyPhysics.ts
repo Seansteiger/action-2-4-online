@@ -8,6 +8,7 @@ import {
   collideCirclePolygon,
   DEFAULT_ROOM_SETTINGS,
   DEFAULT_TANK_CUSTOMIZATION,
+  MAX_PLAYERS,
   distanceToTrackCenterline,
   ensureClockwise,
   getTankBulletSpeed,
@@ -18,6 +19,7 @@ import {
   PLAYER_COLORS,
   RACE_TRACKS,
   SOCCER_GOAL_HEIGHTS,
+  SOCCER_CONFIG,
   SOCKET_EVENTS,
   TANK_CONFIG,
   TANK_DEFAULT_SPEED,
@@ -41,12 +43,12 @@ import { SoccerMode } from './modes/SoccerMode.js';
 import { TankMode } from './modes/TankMode.js';
 
 function makePlayers(count = 2): PlayerInfo[] {
-  const colors = ['#E63946', '#1D4ED8', '#15803D', '#EAB308'];
+  const colors = ['#E63946', '#1D4ED8', '#15803D', '#EAB308', '#EA580C', '#9333EA'];
   return Array.from({ length: count }, (_, idx) => ({
     id: `p${idx + 1}`,
     name: `Player ${idx + 1}`,
     color: colors[idx % colors.length],
-    slot: (idx % 4) as 0 | 1 | 2 | 3,
+    slot: idx as PlayerInfo['slot'],
     team: idx % 2 === 0 ? 0 : 1,
     isHost: idx === 0,
     isBot: false,
@@ -286,6 +288,7 @@ function testBulletBounceAndDestroy(): void {
   const tankMode = new TankMode();
   tankMode.init(makePlayers(1), makeTankSettings({ tankMap: 'big_block', tankReloadMs: 4000 }));
 
+  tankMode.setTankPoseForTest('p1', 200, 550, 0);
   const p1Pos = tankMode.getTankDebug('p1')!;
   // Pick an oblique angle toward the nearest arena boundary so bullet ricochets cleanly then hits a second wall
   const edgeAngles: Array<{ dist: number; angle: number }> = [
@@ -470,8 +473,8 @@ function testAllTankMapsAndTracks(): void {
 
   for (const mapId of tankMapIds) {
     const mode = new TankMode();
-    mode.init(makePlayers(4), makeTankSettings({ tankMap: mapId, tankReloadMs: 4000 }));
-    for (let pIdx = 1; pIdx <= 4; pIdx++) {
+    mode.init(makePlayers(6), makeTankSettings({ tankMap: mapId, tankReloadMs: 4000 }));
+    for (let pIdx = 1; pIdx <= 6; pIdx++) {
       const dbg = mode.getTankDebug(`p${pIdx}`);
       assert.ok(dbg && dbg.alive, `${mapId}: player p${pIdx} should spawn alive`);
       assert.ok(
@@ -506,15 +509,15 @@ function testAllTankMapsAndTracks(): void {
   assert.equal(raceIds.length, 4, 'Expected all 4 original Race tracks');
   for (const raceTrack of raceIds) {
     const mode = new RaceMode();
-    mode.init(makePlayers(4), { ...DEFAULT_ROOM_SETTINGS, raceTrack });
-    for (let pIdx = 1; pIdx <= 4; pIdx++) {
+    mode.init(makePlayers(6), { ...DEFAULT_ROOM_SETTINGS, raceTrack });
+    for (let pIdx = 1; pIdx <= 6; pIdx++) {
       mode.applyInput(`p${pIdx}`, { seq: 1, moveX: 0.1, moveY: 1, action: false });
     }
     for (let tick = 0; tick < 90; tick++) {
       mode.step(PHYSICS_TICK_MS);
     }
     const snap = mode.getSnapshot(90, 'playing', 0);
-    assert.equal(snap.entities.filter((e) => e.kind === 'car').length, 4, `${raceTrack}: 4 cars active`);
+    assert.equal(snap.entities.filter((e) => e.kind === 'car').length, 6, `${raceTrack}: 6 cars active`);
     mode.destroy();
   }
 
@@ -535,16 +538,22 @@ function createMockServer(): {
   roomStates: RoomState[];
   snapshots: GameSnapshot[];
   errors: string[];
+  emissions: Array<{ target: string; event: string; payload: unknown }>;
+  joinedRooms: Map<string, Set<string>>;
 } {
   const roomStates: RoomState[] = [];
   const snapshots: GameSnapshot[] = [];
   const errors: string[] = [];
+  const emissions: Array<{ target: string; event: string; payload: unknown }> = [];
   const joinedRooms = new Map<string, Set<string>>();
 
   const mockIo = {
     sockets: {
       sockets: {
         get: (id: string) => ({
+          emit: (event: string, payload: unknown) => {
+            emissions.push({ target: id, event, payload });
+          },
           join: (room: string) => {
             if (!joinedRooms.has(id)) joinedRooms.set(id, new Set());
             joinedRooms.get(id)?.add(room);
@@ -557,6 +566,7 @@ function createMockServer(): {
     },
     to: (_target: string) => ({
       emit: (event: string, payload: unknown) => {
+        emissions.push({ target: _target, event, payload });
         if (event === SOCKET_EVENTS.ROOM_STATE) {
           roomStates.push(payload as RoomState);
         } else if (event === SOCKET_EVENTS.GAME_SNAPSHOT) {
@@ -573,11 +583,13 @@ function createMockServer(): {
     roomStates,
     snapshots,
     errors,
+    emissions,
+    joinedRooms,
   };
 }
 
 function testRoomManagerAddBot(): void {
-  const { io, roomStates, errors } = createMockServer();
+  const { io, roomStates, errors, emissions, joinedRooms } = createMockServer();
   const manager = new RoomManager(io);
 
   manager.createRoom('host-1', 'HostPlayer');
@@ -592,24 +604,62 @@ function testRoomManagerAddBot(): void {
   manager.updateSettings('host-1', { soccerGoalSize: 'small' });
   assert.equal(roomStates[roomStates.length - 1].settings.soccerGoalSize, 'small');
 
-  manager.addBot('host-1');
-  manager.addBot('host-1');
-  manager.addBot('host-1');
+  for (let i = 0; i < MAX_PLAYERS - 2; i++) manager.addBot('host-1');
+  const roomCode = roomStates[roomStates.length - 1].code;
+  manager.sendChat('host-1', 'lobby message');
+  manager.joinRoom('guest-1', roomCode, 'Guest');
   assert.equal(errors.length, 0, `Unexpected room errors: ${errors.join(', ')}`);
 
-  const stateWith4 = roomStates[roomStates.length - 1];
-  assert.equal(stateWith4.players.length, 4, 'Expected 1 host + 3 bots = 4 players');
-  const bots = stateWith4.players.filter((p) => p.isBot);
-  assert.equal(bots.length, 3, 'Expected 3 bot players');
+  const stateWith6 = roomStates[roomStates.length - 1];
+  assert.equal(stateWith6.players.length, MAX_PLAYERS, 'Expected six players in the room');
+  const bots = stateWith6.players.filter((p) => p.isBot);
+  assert.equal(bots.length, MAX_PLAYERS - 2, 'Expected four bot players');
+  assert.deepEqual(stateWith6.players.map((p) => p.slot), [0, 1, 2, 3, 4, 5]);
+  assert.equal(stateWith6.players.filter((p) => p.team === 0).length, 3);
+  assert.equal(stateWith6.players.filter((p) => p.team === 1).length, 3);
   for (const bot of bots) {
     assert.equal(bot.ready, true, 'Bots must be marked ready immediately');
     assert.equal(bot.connected, true, 'Bots must be marked connected');
   }
 
-  // 5th player / 4th bot should emit room:error and keep count at 4
+  // A seventh player / bot is rejected without changing room membership.
   manager.addBot('host-1');
-  assert.equal(errors.length, 1, 'Expected room full error when adding 5th player');
-  assert.equal(roomStates[roomStates.length - 1].players.length, 4);
+  assert.equal(errors.length, 1, 'Expected room full error when adding a seventh player');
+  assert.equal(roomStates[roomStates.length - 1].players.length, MAX_PLAYERS);
+
+  assert.ok(
+    emissions.some((entry) =>
+      entry.event === SOCKET_EVENTS.ROOM_CHAT_MESSAGE &&
+      entry.target === roomCode &&
+      (entry.payload as { text?: string }).text === 'lobby message'
+    ),
+    'Lobby chat should broadcast to the room'
+  );
+  assert.ok(
+    emissions.some((entry) =>
+      entry.event === SOCKET_EVENTS.ROOM_CHAT_MESSAGE &&
+      entry.target === 'guest-1' &&
+      (entry.payload as { text?: string }).text === 'lobby message'
+    ),
+    'Recent lobby chat should be replayed to joining players'
+  );
+  const kickedBot = stateWith6.players.find((player) => player.isBot)!;
+  manager.kickPlayer('guest-1', kickedBot.id);
+  assert.equal(roomStates[roomStates.length - 1].players.length, MAX_PLAYERS);
+  const beforeSelfKick = roomStates.length;
+  manager.kickPlayer('host-1', 'host-1');
+  assert.equal(roomStates.length, beforeSelfKick, 'Host cannot kick themselves');
+  manager.kickPlayer('host-1', 'guest-1');
+  assert.equal(roomStates[roomStates.length - 1].players.length, MAX_PLAYERS - 1);
+  assert.ok(
+    emissions.some((entry) =>
+      entry.target === 'guest-1' &&
+      entry.event === SOCKET_EVENTS.ROOM_KICKED &&
+      (entry.payload as { reason?: string }).reason === 'You were removed from the room by the host.'
+    ),
+    'Kicked human should receive the kick notification'
+  );
+  assert.equal(joinedRooms.get('guest-1')?.has(roomCode), false);
 
   // Host disconnect cleans up room cleanly
   manager.handleDisconnect('host-1');
@@ -618,12 +668,91 @@ function testRoomManagerAddBot(): void {
   console.log('[PASS] RoomManager addBot & settings: bots added immediately, marked ready, room:state broadcast');
 }
 
+function testMidMatchKickPreservesTeams(): void {
+  const lobbyMocks = createMockServer();
+  const lobbyManager = new RoomManager(lobbyMocks.io);
+  lobbyManager.createRoom('host-lobby', 'Host');
+  const lobbyCode = lobbyMocks.roomStates.at(-1)!.code;
+  lobbyManager.joinRoom('lobby-p2', lobbyCode, 'Player 2');
+  lobbyManager.joinRoom('lobby-p3', lobbyCode, 'Player 3');
+  lobbyManager.kickPlayer('host-lobby', 'lobby-p2');
+  const lobbyPlayers = lobbyMocks.roomStates.at(-1)!.players;
+  assert.equal(lobbyPlayers.length, 2);
+  assert.equal(lobbyPlayers[0].team, 0);
+  assert.equal(lobbyPlayers[1].team, 1, 'Lobby kicks should rebalance remaining teams');
+  lobbyManager.handleDisconnect('host-lobby');
+
+  const activeMocks = createMockServer();
+  const activeManager = new RoomManager(activeMocks.io);
+  activeManager.createRoom('host-active', 'Host');
+  const activeCode = activeMocks.roomStates.at(-1)!.code;
+  activeManager.joinRoom('active-p2', activeCode, 'Player 2');
+  activeManager.joinRoom('active-p3', activeCode, 'Player 3');
+  activeManager.joinRoom('active-p4', activeCode, 'Player 4');
+  activeManager.updateSettings('host-active', { tankTeamMode: true });
+  for (const id of ['active-p2', 'active-p3', 'active-p4']) activeManager.toggleReady(id);
+  activeManager.startGame('host-active');
+
+  const initialTeams = new Map(
+    activeMocks.roomStates.at(-1)!.players.map((player) => [player.id, player.team])
+  );
+  const activeRoom = (
+    activeManager as unknown as {
+      rooms: Map<string, { loop: GameLoop | null; chatMessages: unknown[] }>;
+    }
+  ).rooms.get(activeCode)!;
+  const archivedChatCount = activeRoom.chatMessages.length;
+  activeManager.sendChat('host-active', 'active spectator message');
+  assert.equal(
+    activeRoom.chatMessages.length,
+    archivedChatCount,
+    'In-match chat must not be added to persistent lobby history'
+  );
+  assert.ok(
+    activeMocks.emissions.some((entry) =>
+      entry.event === SOCKET_EVENTS.ROOM_CHAT_MESSAGE &&
+      entry.target === activeCode &&
+      (entry.payload as { text?: string }).text === 'active spectator message'
+    ),
+    'In-match chat should still broadcast to the room'
+  );
+
+  activeManager.kickPlayer('host-active', 'active-p2');
+  const remaining = activeMocks.roomStates.at(-1)!.players;
+  assert.deepEqual(
+    remaining.map((player) => [player.id, player.team]),
+    ['host-active', 'active-p3', 'active-p4'].map((id) => [id, initialTeams.get(id)]),
+    'Active-match kicks must preserve the remaining RoomState team assignments'
+  );
+  const activeSnapshot = activeRoom.loop!.stepHeadlessForTest(1)!;
+  for (const id of ['active-p3', 'active-p4']) {
+    assert.equal(
+      activeSnapshot.entities.find((entity) => entity.id === id)?.team,
+      initialTeams.get(id),
+      'Active GameSnapshot teams must remain unchanged after a kick'
+    );
+  }
+  activeManager.handleDisconnect('active-p3');
+  for (const player of activeMocks.roomStates.at(-1)!.players) {
+    assert.equal(
+      player.team,
+      initialTeams.get(player.id),
+      'Active disconnects must preserve remaining RoomState team assignments'
+    );
+  }
+
+  for (const id of ['host-active', 'active-p3', 'active-p4']) {
+    activeManager.handleDisconnect(id);
+  }
+  console.log('[PASS] Mid-Match Kicks: lobby teams rebalance, active teams remain stable, and chat history stays lobby-only');
+}
+
 function testRaceBarriersAndSpawns(): void {
   const raceIds = Object.keys(RACE_TRACKS) as RaceTrackId[];
   for (const raceTrack of raceIds) {
     const track = RACE_TRACKS[raceTrack];
     const mode = new RaceMode();
-    mode.init(makePlayers(4), { ...DEFAULT_ROOM_SETTINGS, raceTrack });
+    mode.init(makePlayers(6), { ...DEFAULT_ROOM_SETTINGS, raceTrack });
 
     const { wallBodies, carBodies } = mode.getGeometryDebug();
     let checkedTrackWalls = 0;
@@ -662,16 +791,28 @@ function testRaceBarriersAndSpawns(): void {
         );
       }
     }
+    assert.equal(carBodies.length, 6, `${raceTrack}: expected six cars on the starting grid`);
+    for (let i = 0; i < carBodies.length; i++) {
+      for (let j = i + 1; j < carBodies.length; j++) {
+        const first = carBodies[i].body;
+        const second = carBodies[j].body;
+        const collision = Matter.Collision.collides(first, second);
+        assert.ok(
+          collision === null || !collision.collided,
+          `${raceTrack}: starting-grid cars ${carBodies[i].id} and ${carBodies[j].id} overlap`
+        );
+      }
+    }
 
-    // Verify holding reverse (moveY = -1) slows back-row car p3 to 0 and reverses up to -1.6
+    // Verify holding reverse (moveY = -1) slows back-row car p5 to 0 and reverses up to -1.6
     for (let tick = 0; tick < 45; tick++) {
-      mode.applyInput('p3', { seq: tick + 1, moveX: 0, moveY: -1, action: false });
+      mode.applyInput('p5', { seq: tick + 1, moveX: 0, moveY: -1, action: false });
       mode.step(PHYSICS_TICK_MS);
     }
     const snap = mode.getSnapshot(45, 'playing', 0);
-    const car3 = snap.entities.find((e) => e.id === 'p3');
-    assert.ok(car3, `${raceTrack}: p3 car should exist`);
-    const forwardVel = car3.vx * Math.cos(car3.angle) + car3.vy * Math.sin(car3.angle);
+    const car5 = snap.entities.find((e) => e.id === 'p5');
+    assert.ok(car5, `${raceTrack}: p5 car should exist`);
+    const forwardVel = car5.vx * Math.cos(car5.angle) + car5.vy * Math.sin(car5.angle);
     assert.ok(
       forwardVel < -0.8 && forwardVel >= -1.65,
       `${raceTrack}: expected reverse forwardVel in [-1.65, -0.8], got ${forwardVel}`
@@ -701,25 +842,25 @@ function testSoccerGoalSizes(): void {
     mode.destroy();
   }
 
-  console.log('[PASS] Soccer Goal Sizes: big (210px) and small (124px) goal geometry & snapshot verified');
-}
+  const sixPlayerMode = new SoccerMode();
+  sixPlayerMode.init(makePlayers(6));
+  const kickoff = sixPlayerMode.getSnapshot(1, 'playing', 0);
+  const soccerPlayers = kickoff.entities.filter((entity) =>
+    makePlayers(6).some((player) => player.id === entity.id)
+  );
+  assert.equal(soccerPlayers.length, 6, 'Soccer 3v3 kickoff should contain all six players');
+  for (let i = 0; i < soccerPlayers.length; i++) {
+    for (let j = i + 1; j < soccerPlayers.length; j++) {
+      const distance = Math.hypot(
+        soccerPlayers[i].x - soccerPlayers[j].x,
+        soccerPlayers[i].y - soccerPlayers[j].y
+      );
+      assert.ok(distance > SOCCER_CONFIG.playerRadius * 2, 'Soccer kickoff players must not overlap');
+    }
+  }
+  sixPlayerMode.destroy();
 
-function isPointNearSegment(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  px: number,
-  py: number,
-  threshold: number
-): boolean {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const lenSq = dx * dx + dy * dy || 1;
-  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
-  const qx = x1 + dx * t;
-  const qy = y1 + dy * t;
-  return Math.hypot(px - qx, py - qy) < threshold;
+  console.log('[PASS] Soccer Goal Sizes and 3v3 Kickoff: goal geometry and six separate player spawns verified');
 }
 
 function testTank2v2FriendlyFire(): void {
@@ -731,61 +872,17 @@ function testTank2v2FriendlyFire(): void {
   const tankMode = new TankMode();
   tankMode.init(players, makeTankSettings({ tankMap: 'big_block', tankTeamMode: true }));
 
-  // Navigate p1 around the Big Block perimeter ring until it has clear LOS to teammate p2 (and p3 is not blocking)
-  const ringWaypoints = [
-    { x: 960, y: 135 },
-    { x: 960, y: 535 },
-    { x: 280, y: 535 },
-    { x: 280, y: 135 },
-  ];
-  const p1Start = tankMode.getTankDebug('p1')!;
-  let wpIdx = 0;
-  let bestWpDist = Infinity;
-  for (let idx = 0; idx < ringWaypoints.length; idx++) {
-    const wp = ringWaypoints[idx];
-    if (!hasClearTankLine('big_block', p1Start.x, p1Start.y, wp.x, wp.y, TANK_CONFIG.radius + 2)) {
-      continue;
-    }
-    const d = Math.hypot(wp.x - p1Start.x, wp.y - p1Start.y);
-    if (d < bestWpDist) {
-      bestWpDist = d;
-      wpIdx = idx;
-    }
-  }
-
+  tankMode.setTankPoseForTest('p1', 200, 550, 0);
+  tankMode.setTankPoseForTest('p2', 1100, 550, 0);
+  tankMode.setTankPoseForTest('p3', 200, 300, 0);
   let seq = 1;
-  for (let i = 0; i < 450; i++) {
-    const cur = tankMode.getTankDebug('p1')!;
-    const p2Cur = tankMode.getTankDebug('p2')!;
-    const p3Cur = tankMode.getTankDebug('p3')!;
-    const clearToMate =
-      hasClearTankLine('big_block', cur.x, cur.y, p2Cur.x, p2Cur.y, TANK_CONFIG.bulletRadius + 4) &&
-      !isPointNearSegment(cur.x, cur.y, p2Cur.x, p2Cur.y, p3Cur.x, p3Cur.y, TANK_CONFIG.radius + 14);
-    if (clearToMate) break;
-
-    let wp = ringWaypoints[wpIdx];
-    if (Math.hypot(wp.x - cur.x, wp.y - cur.y) < 40) {
-      wpIdx = (wpIdx + 1) % ringWaypoints.length;
-      wp = ringWaypoints[wpIdx];
-    }
-    const desired = Math.atan2(wp.y - cur.y, wp.x - cur.x);
-    const diff = shortestAngleDiff(desired, cur.angle);
-    tankMode.applyInput('p1', {
-      seq: seq++,
-      moveX: 0,
-      moveY: Math.abs(diff) < 0.35 ? 1 : 0,
-      action: false,
-      desiredAngle: desired,
-    });
-    tankMode.step(PHYSICS_TICK_MS);
-  }
-  tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: false, desiredAngle: undefined });
-  // Let tank momentum settle cleanly before aiming at stationary teammate
-  for (let i = 0; i < 90; i++) tankMode.step(PHYSICS_TICK_MS);
-
   const p1Pos = tankMode.getTankDebug('p1');
   const p2Before = tankMode.getTankDebug('p2');
   assert.ok(p1Pos && p2Before);
+  assert.ok(
+    hasClearTankLine('big_block', p1Pos.x, p1Pos.y, p2Before.x, p2Before.y, TANK_CONFIG.bulletRadius + 4),
+    'Friendly-fire test positions should have clear line of sight'
+  );
 
   const aimToMate = Math.atan2(p2Before.y - p1Pos.y, p2Before.x - p1Pos.x);
   seq = rotateTankToAngle(tankMode, 'p1', aimToMate, seq);
@@ -794,7 +891,7 @@ function testTank2v2FriendlyFire(): void {
   tankMode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: false });
 
   let hitRegistered = false;
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < 140; i++) {
     tankMode.step(PHYSICS_TICK_MS);
     if (tankMode.getBulletsDebug().length === 0) {
       hitRegistered = true;
@@ -1447,17 +1544,24 @@ function testTankRandomizedSpawns(): void {
   const tankMapIds = Object.keys(TANK_MAPS) as TankMapId[];
   assert.equal(tankMapIds.length, 14, 'Expected all 14 Tank maps for spawn verification');
 
-  // 1. Validate every map has exactly 4 corner spawns with zero static-wall overlap and >= 32px clearance
+  // 1. Validate every map's six spawns against static and dynamic obstacles.
   for (const mapId of tankMapIds) {
     const mapDef = TANK_MAPS[mapId];
     assert.equal(
       mapDef.spawns.length,
-      4,
-      `${mapId}: expected exactly 4 corner spawns, got ${mapDef.spawns.length}`
+      6,
+      `${mapId}: expected exactly 6 spawns, got ${mapDef.spawns.length}`
     );
 
     for (let idx = 0; idx < mapDef.spawns.length; idx++) {
       const sp = mapDef.spawns[idx];
+      for (let otherIdx = 0; otherIdx < idx; otherIdx++) {
+        const other = mapDef.spawns[otherIdx];
+        assert.ok(
+          Math.hypot(sp.x - other.x, sp.y - other.y) > 32,
+          `${mapId}: spawn[${idx}] duplicates or crowds spawn[${otherIdx}]`
+        );
+      }
       assert.equal(
         circleOverlapsTankMap(mapId, sp.x, sp.y, TANK_CONFIG.radius),
         false,
@@ -1468,11 +1572,26 @@ function testTankRandomizedSpawns(): void {
         false,
         `${mapId}: spawn[${idx}] at (${sp.x}, ${sp.y}) has < 32px clearance from obstacle or arena border`
       );
+      for (const gate of mapDef.shortcutGates ?? []) {
+        assert.equal(
+          circleOverlapsConvexPoly(sp.x, sp.y, 32, gate.polygon),
+          false,
+          `${mapId}: spawn[${idx}] is too close to dynamic gate ${gate.id}`
+        );
+      }
+      for (const rotator of mapDef.rotators ?? []) {
+        const sweepRadius = Math.max(
+          ...rotator.localPolygons.flat().map((point) => Math.hypot(point.x, point.y))
+        );
+        assert.ok(
+          Math.hypot(sp.x - rotator.pivot.x, sp.y - rotator.pivot.y) >= sweepRadius + 32,
+          `${mapId}: spawn[${idx}] is too close to dynamic rotator ${rotator.id}`
+        );
+      }
     }
 
     const maxMapPairDist = maxAchievableMinPairDist(mapDef.spawns, 2);
     const expected2pMinSep = maxMapPairDist * 0.85;
-    const expected4pSep = maxAchievableMinPairDist(mapDef.spawns, 4);
 
     // Check 2-player and 4-player spawns across multiple restarts
     const seenP1Positions = new Set<string>();
@@ -1487,28 +1606,35 @@ function testTankRandomizedSpawns(): void {
         sep2 >= expected2pMinSep,
         `${mapId}: 2p spawns too close (${sep2.toFixed(1)}px < ${expected2pMinSep.toFixed(1)}px)`
       );
+      assert.equal(circleOverlapsTankMap(mapId, p1.x, p1.y, 32), false);
+      assert.equal(circleOverlapsTankMap(mapId, p2.x, p2.y, 32), false);
       seenP1Positions.add(`${Math.round(p1.x)},${Math.round(p1.y)}`);
       mode2.destroy();
+    }
 
-      const mode4 = new TankMode();
-      mode4.init(makePlayers(4), makeTankSettings({ tankMap: mapId }));
-      const coords4 = ['p1', 'p2', 'p3', 'p4'].map((id) => mode4.getTankDebug(id)!);
-      for (let i = 0; i < coords4.length; i++) {
-        assert.ok(coords4[i]?.alive, `${mapId}: 4p tank ${i + 1} should spawn alive`);
+    for (const count of [3, 4, 5, 6]) {
+      const mode = new TankMode();
+      mode.init(makePlayers(count), makeTankSettings({ tankMap: mapId }));
+      const coords = Array.from({ length: count }, (_, idx) =>
+        mode.getTankDebug(`p${idx + 1}`)
+      );
+      const expectedSeparation = maxAchievableMinPairDist(mapDef.spawns, count) * 0.85;
+      for (let i = 0; i < coords.length; i++) {
+        assert.ok(coords[i]?.alive, `${mapId}: ${count}p tank ${i + 1} should spawn alive`);
         assert.equal(
-          circleOverlapsTankMap(mapId, coords4[i].x, coords4[i].y, TANK_CONFIG.radius),
+          circleOverlapsTankMap(mapId, coords[i]!.x, coords[i]!.y, 32),
           false,
-          `${mapId}: 4p spawned tank overlaps obstacle`
+          `${mapId}: ${count}p spawned tank has less than 32px obstacle clearance`
         );
-        for (let j = i + 1; j < coords4.length; j++) {
-          const d = Math.hypot(coords4[i].x - coords4[j].x, coords4[i].y - coords4[j].y);
+        for (let j = i + 1; j < coords.length; j++) {
+          const d = Math.hypot(coords[i]!.x - coords[j]!.x, coords[i]!.y - coords[j]!.y);
           assert.ok(
-            d >= expected4pSep - 1e-6,
-            `${mapId}: 4p spawns (${i},${j}) too close (${d.toFixed(1)}px < ${expected4pSep.toFixed(1)}px)`
+            d >= expectedSeparation - 1e-6,
+            `${mapId}: ${count}p spawns (${i},${j}) too close (${d.toFixed(1)}px < ${expectedSeparation.toFixed(1)}px)`
           );
         }
       }
-      mode4.destroy();
+      mode.destroy();
     }
 
     assert.ok(
@@ -1587,7 +1713,7 @@ function testTankRandomizedSpawns(): void {
   );
 
   console.log(
-    `[PASS] Tank Randomized Spawns: all 14 maps clean (4 corner spawns, >=32px clearance, >=85% max separation), 4-round resets varied (p1=${p1Distinct.size} corners, p2=${p2Distinct.size} corners)`
+    `[PASS] Tank Randomized Spawns: all 14 maps clean for 2–6 players (six clear spawns, >=85% max separation), 4-round resets varied`
   );
 }
 
@@ -1925,8 +2051,35 @@ function triggerDeterministicTankRoundWin(
   }
   assert.ok(bannerSnap, `${mapId}: expected roundBanner after eliminating p2`);
 
+  const survivingBefore = mode.getTankDebug('p1')!;
+  mode.applyInput('p1', {
+    seq: seq++,
+    moveX: 1,
+    moveY: 1,
+    action: true,
+  });
+  for (let i = 0; i < 12; i++) mode.step(PHYSICS_TICK_MS);
+  const survivingDuringBanner = mode.getTankDebug('p1')!;
+  assert.ok(survivingDuringBanner.alive, `${mapId}: surviving tank must remain alive during round banner`);
+  assert.ok(
+    Math.abs(shortestAngleDiff(survivingDuringBanner.angle, survivingBefore.angle)) > 0.05,
+    `${mapId}: surviving tank should be able to turn during round banner`
+  );
+  assert.ok(
+    Math.hypot(
+      survivingDuringBanner.x - survivingBefore.x,
+      survivingDuringBanner.y - survivingBefore.y
+    ) > 1,
+    `${mapId}: surviving tank should be able to move during round banner`
+  );
+  assert.equal(mode.getBulletsDebug().length, 0, `${mapId}: firing must be disabled during round banner`);
+  assert.ok(
+    mode.getSnapshot(1012, 'playing', 0).roundBanner,
+    `${mapId}: 3-second round banner should still be active after 12 ticks`
+  );
+
   let nextRoundSnap: GameSnapshot | null = null;
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < Math.ceil(TANK_CONFIG.roundEndPauseMs / PHYSICS_TICK_MS) + 10; i++) {
     mode.step(PHYSICS_TICK_MS);
     const snap = mode.getSnapshot(2000 + i, 'playing', 0);
     if (!snap.roundBanner) {
@@ -1937,6 +2090,41 @@ function triggerDeterministicTankRoundWin(
   assert.ok(nextRoundSnap, `${mapId}: expected next round to start after pause`);
 
   return { bannerSnap, nextRoundSnap, nextSeq: seq };
+}
+
+function testTankKickDuringRoundEnd(): void {
+  const mode = new TankMode();
+  mode.init(makePlayers(3), makeTankSettings({ tankMap: 'rocks', tankWinScore: 5 }));
+  mode.setTankAliveForTest('p2', false);
+  mode.setTankAliveForTest('p3', false);
+  mode.removePlayer('p2');
+  mode.step(PHYSICS_TICK_MS);
+
+  const banner = mode.getSnapshot(1, 'playing', 0);
+  assert.ok(banner.roundBanner, 'Two eliminated players should leave a one-survivor round banner');
+  const scoreBeforeKick = banner.scores.p1;
+  mode.removePlayer('p3');
+
+  for (let tick = 0; tick < 179; tick++) mode.step(PHYSICS_TICK_MS);
+  const beforeTimerExpiry = mode.getSnapshot(180, 'playing', 0);
+  assert.ok(beforeTimerExpiry.roundBanner, 'A kick must not reset or prematurely end the 3000ms banner');
+  assert.equal(
+    beforeTimerExpiry.scores.p1,
+    scoreBeforeKick,
+    'Removing a player during the banner must not award a duplicate point'
+  );
+
+  mode.step(PHYSICS_TICK_MS);
+  if (mode.getSnapshot(181, 'playing', 0).roundBanner) {
+    mode.step(PHYSICS_TICK_MS);
+  }
+  assert.equal(
+    mode.getSnapshot(181, 'playing', 0).roundBanner,
+    undefined,
+    'The next round should begin when the original 3000ms pause expires'
+  );
+  mode.destroy();
+  console.log('[PASS] Tank Kick During Round End: no duplicate score or pause reset during the 3000ms banner');
 }
 
 function testTankPlaylistStageRotation(): void {
@@ -2186,6 +2374,7 @@ testSelfBulletKnockback();
 testAllTankMapsAndTracks();
 testLerpAngle();
 testRoomManagerAddBot();
+testMidMatchKickPreservesTeams();
 testRaceBarriersAndSpawns();
 testSoccerGoalSizes();
 testTank2v2FriendlyFire();
@@ -2197,6 +2386,7 @@ testTankWinGameOverTick();
 testCreativeTankBotAI();
 testTankSpeedSettingAndScaling();
 testTankRandomizedSpawns();
+testTankKickDuringRoundEnd();
 testPolygonMathHelpers();
 testCornerChutesRotator();
 testSlantAlleyShortcutGates();

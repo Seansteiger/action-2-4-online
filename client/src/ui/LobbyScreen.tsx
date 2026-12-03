@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   ALL_TANK_MAP_IDS,
@@ -17,6 +17,7 @@ import {
   TANK_MAX_STAGE_QUEUE,
   TANK_SPEED_OPTIONS,
   TEAM_COLORS,
+  type ChatMessage,
   type GameModeId,
   type RaceHandlingPreset,
   type RaceTrackId,
@@ -50,6 +51,8 @@ export interface LobbyScreenProps {
   onLeaveVoice?: () => void;
   onToggleVoiceMute?: () => void;
   onClearVoiceError?: () => void;
+  chatMessages: ChatMessage[];
+  onSendChat: (text: string) => void;
 }
 
 const NAME_STORAGE_KEY = 'action24_player_name';
@@ -933,6 +936,8 @@ export function LobbyScreen({
   onLeaveVoice,
   onToggleVoiceMute,
   onClearVoiceError,
+  chatMessages,
+  onSendChat,
 }: LobbyScreenProps): JSX.Element {
   const [name, setName] = useState<string>(getInitialName);
   const [selectedColor, setSelectedColor] = useState<string>(getInitialColor);
@@ -944,6 +949,8 @@ export function LobbyScreen({
   const [joinCode, setJoinCode] = useState<string>(getInitialRoomCode);
   const [copied, setCopied] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [chatDraft, setChatDraft] = useState('');
+  const chatFeedRef = useRef<HTMLDivElement | null>(null);
 
   const localPlayerFromRoom =
     room && localPlayerId
@@ -978,6 +985,13 @@ export function LobbyScreen({
       setEditingRoundIndex(null);
     }
   }, [room]);
+
+  useEffect(() => {
+    const feed = chatFeedRef.current;
+    if (feed) {
+      feed.scrollTop = feed.scrollHeight;
+    }
+  }, [chatMessages]);
 
   const handleNameChange = (value: string): void => {
     setName(value);
@@ -1154,7 +1168,7 @@ export function LobbyScreen({
   const isHost = localPlayerId !== null && room.hostId === localPlayerId;
   const localPlayer = room.players.find((p) => p.id === localPlayerId) ?? null;
   const inviteUrl = `${window.location.origin}/?room=${room.code}`;
-  const slots: Array<0 | 1 | 2 | 3> = [0, 1, 2, 3];
+  const slots = Array.from({ length: MAX_PLAYERS }, (_, slot) => slot as 0 | 1 | 2 | 3 | 4 | 5);
   const canStart = connected && room.players.length >= MIN_PLAYERS;
   const isTankTeamMode = room.mode === 'tank' && settings.tankTeamMode;
   const isSoccerMode = room.mode === 'soccer';
@@ -1511,11 +1525,83 @@ export function LobbyScreen({
                         ) : (
                           <span className="text-xs text-[#A8A29E]">Waiting</span>
                         )}
+                        {isHost && !isPlayerHost && (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${player.name}`}
+                            title={`Remove ${player.name}`}
+                            onClick={() => socketClient.kickPlayer(player.id)}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] border border-red-900/50 bg-red-950/30 text-red-300 transition-[transform,background-color,color] duration-150 hover:bg-red-900/60 hover:text-white active:scale-[0.96] cursor-pointer"
+                          >
+                            <LeaveVoiceIcon className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
                 })}
               </div>
+
+              <section className="mt-3 rounded-[14px] border border-[#3A3631] bg-[#181715] p-3">
+                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-[#D6D3D1]">
+                  Lobby Chat
+                </h3>
+                <div
+                  ref={chatFeedRef}
+                  aria-live="polite"
+                  className="mb-2 flex max-h-40 min-h-20 flex-col gap-2 overflow-y-auto rounded-[9px] border border-[#332F2B] bg-[#151412] p-2"
+                >
+                  {chatMessages.length === 0 ? (
+                    <p className="my-auto text-center text-xs text-[#78716C]">
+                      Say hello to your room.
+                    </p>
+                  ) : (
+                    chatMessages.map((message) => (
+                      <div key={message.id} className="flex min-w-0 items-start gap-2 text-xs">
+                        <span
+                          aria-hidden="true"
+                          className="mt-1 h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: message.playerColor }}
+                        />
+                        <p className="min-w-0 break-words text-[#D6D3D1]">
+                          <span className="mr-1 font-bold text-[#F5F5F4]">
+                            {message.playerName}
+                          </span>
+                          {message.text}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <form
+                  className="flex gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const text = chatDraft.trim();
+                    if (!text) return;
+                    onSendChat(text);
+                    setChatDraft('');
+                  }}
+                >
+                  <input
+                    value={chatDraft}
+                    onChange={(event) => setChatDraft(event.target.value)}
+                    onKeyDown={(event) => event.stopPropagation()}
+                    onKeyUp={(event) => event.stopPropagation()}
+                    maxLength={80}
+                    aria-label="Lobby chat message"
+                    placeholder="Message your room…"
+                    className="min-w-0 flex-1 rounded-[9px] border border-[#3A3631] bg-[#22201D] px-3 py-2 text-xs text-[#F5F5F4] outline-none placeholder:text-[#78716C] focus:border-[#D97706]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!chatDraft.trim()}
+                    className="rounded-[9px] bg-[#D97706] px-3 py-2 text-xs font-bold text-[#181715] transition-[transform,background-color] duration-150 hover:bg-[#F59E0B] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                  >
+                    Send
+                  </button>
+                </form>
+              </section>
 
               <div className="mt-1 border-t border-[#332F2B] pt-3">
                 <YourTankCard

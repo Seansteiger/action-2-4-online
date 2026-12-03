@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_ROOM_SETTINGS,
   RACE_CONFIG,
@@ -126,6 +126,8 @@ export function HudOverlay({
 }: HudOverlayProps): JSX.Element {
   const [soccerHintDismissed, setSoccerHintDismissed] = useState(false);
   const [soccerHintExpired, setSoccerHintExpired] = useState(false);
+  const [kickMenuOpen, setKickMenuOpen] = useState(false);
+  const kickMenuRef = useRef<HTMLDivElement | null>(null);
   const fullscreenActive = useIsFullscreen();
   const canFullscreen = isFullscreenSupported();
 
@@ -133,6 +135,7 @@ export function HudOverlay({
   const mode = snapshot?.mode ?? room.mode;
   const phase = snapshot?.phase ?? room.phase;
   const sortedPlayers = [...room.players].sort((a, b) => a.slot - b.slot);
+  const kickablePlayers = room.players.filter((player) => player.id !== room.hostId);
 
   useEffect(() => {
     if (mode !== 'soccer') {
@@ -194,6 +197,30 @@ export function HudOverlay({
       : null;
 
   const isGameOver = phase === 'gameover';
+  useEffect(() => {
+    if (isGameOver || kickablePlayers.length === 0 || localPlayerId !== room.hostId) {
+      setKickMenuOpen(false);
+    }
+  }, [isGameOver, kickablePlayers.length, localPlayerId, room.hostId]);
+
+  useEffect(() => {
+    if (!kickMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !kickMenuRef.current?.contains(event.target)) {
+        setKickMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setKickMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [kickMenuOpen]);
+
   const interactivePointerClass = isGameOver ? 'pointer-events-none' : 'pointer-events-auto';
   const localSpeaking = Boolean(
     localPlayerId &&
@@ -257,7 +284,9 @@ export function HudOverlay({
                 return (
                   <div
                     key={player.id}
-                    className={`flex items-center gap-2 rounded-[10px] border bg-[#181715]/40 px-2.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] ${
+                    className={`flex items-center ${
+                      room.players.length > 4 ? 'gap-1 px-1.5 py-0.5' : 'gap-2 px-2.5 py-1'
+                    } rounded-[10px] border bg-[#181715]/40 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] ${
                       isLocal ? 'border-[#D97706]/55' : 'border-white/12'
                     }`}
                   >
@@ -265,7 +294,11 @@ export function HudOverlay({
                       className="h-2.5 w-2.5 shrink-0 rounded-full"
                       style={{ backgroundColor: player.color }}
                     />
-                    <span className="max-w-[78px] truncate text-xs font-bold text-[#F5F5F4] sm:max-w-[110px]">
+                    <span className={`truncate font-bold text-[#F5F5F4] ${
+                      room.players.length > 4
+                        ? 'max-w-[54px] text-[11px] sm:max-w-[80px]'
+                        : 'max-w-[78px] text-xs sm:max-w-[110px]'
+                    }`}>
                       {player.name}
                     </span>
                     {isSpeaking && (
@@ -371,7 +404,9 @@ export function HudOverlay({
                   return (
                     <div
                       key={player.id}
-                      className={`flex items-center gap-1.5 rounded-[10px] border bg-[#181715]/40 px-2.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] ${
+                      className={`flex items-center ${
+                        room.players.length > 4 ? 'gap-1 px-1.5 py-0.5' : 'gap-1.5 px-2.5 py-1'
+                      } rounded-[10px] border bg-[#181715]/40 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] ${
                         isLocal ? 'border-[#D97706]/55' : 'border-white/12'
                       }`}
                     >
@@ -382,7 +417,11 @@ export function HudOverlay({
                         className="h-2 w-2 shrink-0 rounded-full"
                         style={{ backgroundColor: player.color }}
                       />
-                      <span className="max-w-[70px] truncate text-xs font-semibold text-[#F5F5F4]">
+                      <span className={`truncate font-semibold text-[#F5F5F4] ${
+                        room.players.length > 4
+                          ? 'max-w-[54px] text-[11px] sm:max-w-[80px]'
+                          : 'max-w-[70px] text-xs'
+                      }`}>
                         {player.name}
                       </span>
                       {isSpeaking && (
@@ -403,6 +442,76 @@ export function HudOverlay({
         </div>
 
         <div className="relative flex shrink-0 items-center gap-1.5">
+          {localPlayerId !== null &&
+            room.hostId === localPlayerId &&
+            !isGameOver &&
+            kickablePlayers.length > 0 && (
+              <div ref={kickMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setKickMenuOpen((open) => !open)}
+                  aria-label="Manage players"
+                  title="Manage players"
+                  aria-expanded={kickMenuOpen}
+                  className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.8}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="h-4 w-4"
+                  >
+                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                    <circle cx="9" cy="7" r="4" />
+                    <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+                  </svg>
+                </button>
+                {kickMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Manage players"
+                    className="pointer-events-auto absolute right-0 top-9 z-50 min-w-48 rounded-[12px] border border-[#3A3631]/85 bg-[#181715]/92 p-1.5 shadow-xl backdrop-blur-md sm:top-10"
+                  >
+                    {kickablePlayers.map((player) => (
+                      <div
+                        key={player.id}
+                        className="flex items-center gap-2 rounded-[8px] px-2 py-1.5"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: player.color }}
+                        />
+                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-[#F5F5F4]">
+                          {player.name}
+                        </span>
+                        {player.isBot && (
+                          <span className="rounded bg-white/10 px-1 py-0.5 text-[9px] font-bold text-[#A8A29E]">
+                            Bot
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            socketClient.kickPlayer(player.id);
+                            setKickMenuOpen(false);
+                          }}
+                          className="rounded-[6px] px-1.5 py-1 text-[10px] font-bold text-red-300 transition-colors hover:bg-red-950/70 hover:text-red-200"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
           {voiceState?.supported && (
             !voiceState.joined ? (
               <button
@@ -558,7 +667,7 @@ export function HudOverlay({
       )}
 
       {countdownDisplay === null && snapshot?.roundBanner && phase !== 'gameover' && (
-        <div className="pointer-events-none fixed inset-0 flex items-center justify-center px-4">
+        <div className="pointer-events-none fixed inset-x-0 top-[18%] flex justify-center px-4">
           <div
             key={snapshot.roundBanner}
             className="animate-banner-pop rounded-[16px] border border-[#3A3631] bg-[#181715]/90 px-6 py-3.5 text-center"

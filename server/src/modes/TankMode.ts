@@ -842,6 +842,7 @@ export class TankMode implements IGameMode {
       }
 
       this.plannedNextMapId = this.pickMapForRound(this.roundNumber + 1, this.mapDef.id);
+      this.bullets = [];
       this.roundPauseTimerMs = TANK_CONFIG.roundEndPauseMs;
       return;
     }
@@ -866,6 +867,7 @@ export class TankMode implements IGameMode {
     }
 
     this.plannedNextMapId = this.pickMapForRound(this.roundNumber + 1, this.mapDef.id);
+    this.bullets = [];
     this.roundPauseTimerMs = TANK_CONFIG.roundEndPauseMs;
   }
 
@@ -876,6 +878,7 @@ export class TankMode implements IGameMode {
     if (seq >= tank.lastProcessedSeq) {
       tank.lastProcessedSeq = seq;
     }
+
     tank.input = {
       seq,
       moveX: clampInput(input.moveX),
@@ -890,6 +893,20 @@ export class TankMode implements IGameMode {
           ? normalizeAngle(input.fireAngle)
           : undefined,
     };
+  }
+
+  removePlayer(playerId: string): void {
+    const tank = this.tanks.get(playerId);
+    if (!tank) return;
+    if (tank.bodyInWorld) {
+      Matter.Composite.remove(this.engine.world, tank.body);
+    }
+    this.tanks.delete(playerId);
+    this.lastSpawnIndices.delete(playerId);
+    this.bullets = this.bullets.filter((bullet) => bullet.ownerId !== playerId);
+    if (!this.winnerText && this.roundPauseTimerMs <= 0 && !this.roundBanner) {
+      this.pendingRoundCheckMs = 0;
+    }
   }
 
   private spawnBullet(tank: TankState): void {
@@ -1145,6 +1162,13 @@ export class TankMode implements IGameMode {
     Matter.Body.setAngle(t.body, t.angle);
   }
 
+  setTankAliveForTest(playerId: string, alive: boolean): void {
+    const tank = this.tanks.get(playerId);
+    if (tank) {
+      tank.alive = alive;
+    }
+  }
+
   stepCountdown(dtMs: number): void {
     this.rotatorCtrl?.step(dtMs / 1000, [], TANK_CONFIG.radius);
   }
@@ -1157,13 +1181,15 @@ export class TankMode implements IGameMode {
       return [];
     }
 
+    let roundEndWindow = false;
     if (this.roundPauseTimerMs > 0) {
       this.roundPauseTimerMs = Math.max(0, this.roundPauseTimerMs - dtMs);
       if (this.roundPauseTimerMs <= 0) {
         this.resetRound();
+        this.lastEvents = [...this.stepEvents];
+        return this.stepEvents;
       }
-      this.lastEvents = [...this.stepEvents];
-      return this.stepEvents;
+      roundEndWindow = !this.winnerText;
     }
 
     const dtSec = dtMs / 1000;
@@ -1237,7 +1263,7 @@ export class TankMode implements IGameMode {
         y: driveVy + tank.knockbackVy,
       });
 
-      if (tank.input.action && tank.reloadRemainingMs <= 0) {
+      if (!roundEndWindow && tank.input.action && tank.reloadRemainingMs <= 0) {
         if (tank.input.fireAngle !== undefined && Math.abs(tank.knockbackSpinRemaining) <= 0.002) {
           const fireDiff = normalizeAngle(tank.input.fireAngle - tank.angle);
           const appliedDiff = Math.max(
@@ -1253,7 +1279,7 @@ export class TankMode implements IGameMode {
       }
     }
 
-    if (!this.roundBanner) {
+    if (!this.roundBanner || roundEndWindow) {
       const aliveBodies: Matter.Body[] = [];
       for (const tank of this.tanks.values()) {
         if (tank.alive) aliveBodies.push(tank.body);
@@ -1274,9 +1300,11 @@ export class TankMode implements IGameMode {
       }
     }
 
-    this.stepBullets(dtMs);
+    if (!roundEndWindow) {
+      this.stepBullets(dtMs);
+    }
 
-    if (this.pendingRoundCheckMs !== null) {
+    if (!roundEndWindow && this.pendingRoundCheckMs !== null) {
       this.pendingRoundCheckMs -= dtMs;
       if (this.pendingRoundCheckMs <= 0) {
         this.pendingRoundCheckMs = null;
