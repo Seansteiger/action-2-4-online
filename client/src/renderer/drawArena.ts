@@ -1,9 +1,11 @@
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
+  DEFAULT_TANK_CUSTOMIZATION,
   RACE_CONFIG,
   SOCCER_CONFIG,
   SOCCER_GOAL_HEIGHTS,
+  TANK_ACCENT_HEX,
   TANK_CONFIG,
   TANK_MAPS,
   transformPolygon,
@@ -16,6 +18,8 @@ import {
   type RaceTrackId,
   type RotatorRuntimeState,
   type SoccerGoalSize,
+  type TankCustomization,
+  type TankHullStyle,
   type TankMapId,
   type TankMapTheme,
   type Vec2,
@@ -1451,6 +1455,73 @@ function drawVictoryCrown(
   ctx.restore();
 }
 
+function traceTankHullPath(
+  ctx: CanvasRenderingContext2D,
+  hullW: number,
+  hullH: number,
+  hullStyle: TankHullStyle,
+  dx = 0,
+  dy = 0
+): void {
+  const hw = hullW / 2;
+  const hh = hullH / 2;
+
+  switch (hullStyle) {
+    case 'heavy':
+      drawRoundedRectPath(ctx, -hw - 1 + dx, -hh + 0.5 + dy, hullW + 2, hullH - 1, 3.5);
+      return;
+    case 'sleek': {
+      ctx.beginPath();
+      ctx.moveTo(-hw + dx, -hh + 6 + dy);
+      ctx.lineTo(-hw + 4 + dx, -hh + 2.5 + dy);
+      ctx.lineTo(hullW * 0.16 + dx, -hh + 3 + dy);
+      ctx.lineTo(hw + 3.5 + dx, -4 + dy);
+      ctx.lineTo(hw + 3.5 + dx, 4 + dy);
+      ctx.lineTo(hullW * 0.16 + dx, hh - 3 + dy);
+      ctx.lineTo(-hw + 4 + dx, hh - 2.5 + dy);
+      ctx.lineTo(-hw + dx, hh - 6 + dy);
+      ctx.closePath();
+      return;
+    }
+    case 'compact': {
+      const cw = hullW * 0.42;
+      const ch = hh - 2;
+      const cut = 5.5;
+      ctx.beginPath();
+      ctx.moveTo(-cw + cut + dx, -ch + dy);
+      ctx.lineTo(cw - cut + dx, -ch + dy);
+      ctx.lineTo(cw + dx, -ch + cut + dy);
+      ctx.lineTo(cw + dx, ch - cut + dy);
+      ctx.lineTo(cw - cut + dx, ch + dy);
+      ctx.lineTo(-cw + cut + dx, ch + dy);
+      ctx.lineTo(-cw + dx, ch - cut + dy);
+      ctx.lineTo(-cw + dx, -ch + cut + dy);
+      ctx.closePath();
+      return;
+    }
+    case 'standard':
+    default:
+      drawRoundedRectPath(ctx, -hw + dx, -hh + 3 + dy, hullW, hullH - 6, 5);
+  }
+}
+
+function traceHexagonPath(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number
+): void {
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI) / 3;
+    const px = cx + Math.cos(a) * radius;
+    const py = cy + Math.sin(a) * radius;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
 function drawTank(
   ctx: CanvasRenderingContext2D,
   tank: EntityState,
@@ -1470,6 +1541,19 @@ function drawTank(
   const hullW = tank.width ?? TANK_CONFIG.hullWidth;
   const hullH = tank.height ?? TANK_CONFIG.hullHeight;
   const color = tank.color ?? player?.color ?? '#DC2626';
+  const rawCustom = tank.tankCustomization ?? player?.tankCustomization;
+  const custom: TankCustomization = {
+    hull: rawCustom?.hull ?? DEFAULT_TANK_CUSTOMIZATION.hull,
+    turret: rawCustom?.turret ?? DEFAULT_TANK_CUSTOMIZATION.turret,
+    pattern: rawCustom?.pattern ?? DEFAULT_TANK_CUSTOMIZATION.pattern,
+    accent: rawCustom?.accent ?? DEFAULT_TANK_CUSTOMIZATION.accent,
+  };
+  const accentHex = custom.accent === 'match' ? null : TANK_ACCENT_HEX[custom.accent];
+  const isMatchAccent = accentHex === null;
+  const patternAccent = accentHex ?? 'rgba(255, 255, 255, 0.45)';
+  const hatchStroke = accentHex ?? 'rgba(255, 255, 255, 0.28)';
+  const collarFill = accentHex ?? color;
+
   const speed = Math.hypot(tank.vx, tank.vy);
 
   // Track caterpillar tread scrolling proportional to speed (plus victory dance / emote churn)
@@ -1532,10 +1616,16 @@ function drawTank(
   ctx.fill();
 
   // 2. Two wide dark charcoal caterpillar treads (#1F2937) with scrolling horizontal ribs
-  const treadW = hullW + 4;
-  const treadH = Math.max(5.5, hullH * 0.24);
+  const isCompact = custom.hull === 'compact';
+  const isHeavy = custom.hull === 'heavy';
+  const isSleek = custom.hull === 'sleek';
+  const treadW = isCompact ? hullW + 5 : isHeavy ? hullW + 2 : isSleek ? hullW : hullW + 4;
+  const treadH = isCompact
+    ? Math.max(6.5, hullH * 0.27)
+    : Math.max(5.5, hullH * 0.24);
+
   for (const sign of [-1, 1]) {
-    const ty = sign * (hullH / 2 + 0.5) - treadH / 2;
+    const ty = sign * (hullH / 2 + (isCompact ? 1 : 0.5)) - treadH / 2;
     drawRoundedRectPath(ctx, -treadW / 2, ty, treadW, treadH, 2.5);
     ctx.fillStyle = '#1F2937';
     ctx.fill();
@@ -1558,103 +1648,416 @@ function drawTank(
     ctx.restore();
   }
 
-  // 3. Chamfered rectangular armored hull with metallic vertical gradient & corner rivets
-  drawRoundedRectPath(ctx, -hullW / 2, -hullH / 2 + 3, hullW, hullH - 6, 5);
-  const hullGrad = ctx.createLinearGradient(0, -hullH / 2 + 3, 0, hullH / 2 - 3);
+  // 3. Custom armored hull with clipped pattern pass & structural details
+  traceTankHullPath(ctx, hullW, hullH, custom.hull);
+  const hullGrad = ctx.createLinearGradient(0, -hullH / 2 + 1, 0, hullH / 2 - 1);
   hullGrad.addColorStop(0, color);
   hullGrad.addColorStop(0.5, color);
   hullGrad.addColorStop(1, 'rgba(0, 0, 0, 0.35)');
   ctx.fillStyle = hullGrad;
   ctx.fill();
 
-  // Metallic vertical sheen + dark inner trim
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-  drawRoundedRectPath(ctx, -hullW / 2 + 3, -hullH / 2 + 5, hullW - 6, (hullH - 10) * 0.45, 3);
-  ctx.fill();
+  // Pattern & sheen pass clipped cleanly inside hull path
+  ctx.save();
+  traceTankHullPath(ctx, hullW, hullH, custom.hull);
+  ctx.clip();
 
-  ctx.strokeStyle = '#111827';
-  ctx.lineWidth = 2;
-  drawRoundedRectPath(ctx, -hullW / 2, -hullH / 2 + 3, hullW, hullH - 6, 5);
-  ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
-  ctx.lineWidth = 1.2;
-  drawRoundedRectPath(ctx, -hullW / 2 + 4, -hullH / 2 + 7, hullW - 8, hullH - 14, 3);
-  ctx.stroke();
-
-  // Corner rivet dots
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-  const rx = hullW / 2 - Math.max(5, hullW * 0.15);
-  const ry = hullH / 2 - Math.max(6.5, hullH * 0.27);
-  for (const [cx, cy] of [
-    [-rx, -ry],
-    [rx, -ry],
-    [rx, ry],
-    [-rx, ry],
-  ]) {
-    ctx.beginPath();
-    ctx.arc(cx, cy, 1.2, 0, Math.PI * 2);
+  if (custom.pattern === 'solid') {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    drawRoundedRectPath(ctx, -hullW / 2 + 3, -hullH / 2 + 5, hullW - 6, (hullH - 10) * 0.45, 3);
     ctx.fill();
+  } else if (custom.pattern === 'stripes') {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.fillRect(-hullW / 2 - 4, -hullH / 2, hullW + 8, hullH * 0.36);
+    ctx.fillStyle = patternAccent;
+    ctx.fillRect(-hullW / 2 - 4, -4.8, hullW + 10, 3);
+    ctx.fillRect(-hullW / 2 - 4, 1.8, hullW + 10, 3);
+  } else if (custom.pattern === 'camo') {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.26)';
+    ctx.beginPath();
+    ctx.moveTo(-hullW * 0.52, -hullH * 0.52);
+    ctx.lineTo(-hullW * 0.05, -hullH * 0.52);
+    ctx.lineTo(-hullW * 0.14, -hullH * 0.05);
+    ctx.lineTo(-hullW * 0.44, -hullH * 0.1);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(hullW * 0.05, hullH * 0.06);
+    ctx.lineTo(hullW * 0.48, -hullH * 0.06);
+    ctx.lineTo(hullW * 0.55, hullH * 0.52);
+    ctx.lineTo(hullW * 0.12, hullH * 0.52);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.save();
+    ctx.globalAlpha = isMatchAccent ? 1 : 0.72;
+    ctx.fillStyle = patternAccent;
+    ctx.beginPath();
+    ctx.moveTo(-hullW * 0.32, hullH * 0.12);
+    ctx.lineTo(hullW * 0.02, hullH * 0.02);
+    ctx.lineTo(-hullW * 0.08, hullH * 0.52);
+    ctx.lineTo(-hullW * 0.46, hullH * 0.52);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(hullW * 0.08, -hullH * 0.52);
+    ctx.lineTo(hullW * 0.52, -hullH * 0.42);
+    ctx.lineTo(hullW * 0.36, -hullH * 0.02);
+    ctx.lineTo(0, -hullH * 0.14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  } else if (custom.pattern === 'chevron') {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.fillRect(-hullW / 2 - 4, -hullH / 2, hullW + 8, hullH * 0.36);
+
+    ctx.strokeStyle = patternAccent;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const cxOff of [hullW * 0.08, hullW * 0.25]) {
+      ctx.beginPath();
+      ctx.moveTo(cxOff - 5.5, -6.5);
+      ctx.lineTo(cxOff + 1.5, 0);
+      ctx.lineTo(cxOff - 5.5, 6.5);
+      ctx.stroke();
+    }
   }
 
-  // 4. Thick gun barrel with muzzle brake + recoil kickback
-  const barrelLen = r * 1.42;
-  const barrelH = Math.max(4.5, r * 0.34);
+  if (isHeavy) {
+    // Armored side skirt plates
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    ctx.fillRect(-hullW / 2 - 2, -hullH / 2, hullW + 4, 3.6);
+    ctx.fillRect(-hullW / 2 - 2, hullH / 2 - 3.6, hullW + 4, 3.6);
+  }
+  ctx.restore();
+
+  // Hull outer stroke
+  traceTankHullPath(ctx, hullW, hullH, custom.hull);
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  if (custom.hull === 'standard') {
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
+    ctx.lineWidth = 1.2;
+    drawRoundedRectPath(ctx, -hullW / 2 + 4, -hullH / 2 + 7, hullW - 8, hullH - 14, 3);
+    ctx.stroke();
+
+    // Corner rivet dots
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    const rx = hullW / 2 - Math.max(5, hullW * 0.15);
+    const ry = hullH / 2 - Math.max(6.5, hullH * 0.27);
+    for (const [cx, cy] of [
+      [-rx, -ry],
+      [rx, -ry],
+      [rx, ry],
+      [-rx, ry],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (isHeavy) {
+    // Bold front bumper plate + 4 corner bolts
+    drawRoundedRectPath(ctx, hullW / 2 - 2.2, -hullH / 2 + 3.5, 3.6, hullH - 7, 1.2);
+    ctx.fillStyle = '#3F3F46';
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+    for (const [bx, by] of [
+      [-hullW / 2 + 3.5, -hullH / 2 + 5],
+      [hullW / 2 - 5, -hullH / 2 + 5],
+      [hullW / 2 - 5, hullH / 2 - 5],
+      [-hullW / 2 + 3.5, hullH / 2 - 5],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(bx, by, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (isSleek) {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-hullW * 0.34, -hullH * 0.27);
+    ctx.lineTo(hullW * 0.22, -hullH * 0.22);
+    ctx.moveTo(-hullW * 0.34, hullH * 0.27);
+    ctx.lineTo(hullW * 0.22, hullH * 0.22);
+    ctx.stroke();
+  }
+
+  // 4. Barrel & Turret variations (with recoil kickback!)
   const barrelStartX = 2 - recoilOffset;
 
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
-  drawRoundedRectPath(ctx, barrelStartX + 2, -barrelH / 2 + 3, barrelLen, barrelH, 2);
-  ctx.fill();
+  if (custom.turret === 'twin') {
+    const barrelLen = r * 1.38;
+    const barrelH = Math.max(3.6, r * 0.23);
+    const offsetY = r * 0.24;
 
-  drawRoundedRectPath(ctx, barrelStartX, -barrelH / 2, barrelLen, barrelH, 2);
-  ctx.fillStyle = '#4B5563';
-  ctx.fill();
-  ctx.strokeStyle = '#111827';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
+    // Twin barrel shadows & barrels
+    for (const yOff of [-offsetY, offsetY]) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+      drawRoundedRectPath(ctx, barrelStartX + 2, yOff - barrelH / 2 + 2.5, barrelLen, barrelH, 1.6);
+      ctx.fill();
 
-  // Muzzle brake
-  drawRoundedRectPath(
-    ctx,
-    barrelStartX + barrelLen - barrelH * 0.78,
-    -barrelH * 0.72,
-    barrelH,
-    barrelH * 1.44,
-    1.5
-  );
-  ctx.fillStyle = '#374151';
-  ctx.fill();
-  ctx.stroke();
+      drawRoundedRectPath(ctx, barrelStartX, yOff - barrelH / 2, barrelLen, barrelH, 1.6);
+      ctx.fillStyle = '#4B5563';
+      ctx.fill();
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
 
-  // 5. Circular raised turret dome with top hatch ring & specular crescent
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
-  ctx.beginPath();
-  ctx.arc(2, 3, r * 0.56, 0, Math.PI * 2);
-  ctx.fill();
+      // Collar accent band
+      drawRoundedRectPath(ctx, barrelStartX + r * 0.42, yOff - barrelH * 0.65, 3.6, barrelH * 1.3, 1);
+      ctx.fillStyle = collarFill;
+      ctx.fill();
+      ctx.stroke();
 
-  ctx.beginPath();
-  ctx.arc(0, 0, r * 0.56, 0, Math.PI * 2);
-  ctx.fillStyle = color;
-  ctx.fill();
-  ctx.strokeStyle = '#111827';
-  ctx.lineWidth = 1.8;
-  ctx.stroke();
+      // Twin muzzle tips
+      drawRoundedRectPath(
+        ctx,
+        barrelStartX + barrelLen - barrelH * 0.72,
+        yOff - barrelH * 0.72,
+        barrelH * 0.95,
+        barrelH * 1.44,
+        1.2
+      );
+      ctx.fillStyle = '#374151';
+      ctx.fill();
+      ctx.stroke();
+    }
 
-  // Specular highlight crescent
-  ctx.beginPath();
-  ctx.arc(-1.5, -1.5, r * 0.42, -Math.PI * 0.85, Math.PI * 0.15);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
+    // Broad rounded-box turret
+    const tw = r * 1.16;
+    const th = r * 1.18;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+    drawRoundedRectPath(ctx, -tw / 2 + 2, -th / 2 + 3, tw, th, 5);
+    ctx.fill();
 
-  // Top hatch ring
-  ctx.beginPath();
-  ctx.arc(-1, 0, r * 0.26, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-  ctx.lineWidth = 1;
-  ctx.stroke();
+    drawRoundedRectPath(ctx, -tw / 2, -th / 2, tw, th, 5);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    drawRoundedRectPath(ctx, -tw / 2 + 2.5, -th / 2 + 2, tw - 5, th * 0.28, 2);
+    ctx.fill();
+
+    for (const hy of [-th * 0.2, th * 0.2]) {
+      ctx.beginPath();
+      ctx.arc(-1, hy, r * 0.17, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+      ctx.fill();
+      ctx.strokeStyle = hatchStroke;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+  } else if (custom.turret === 'sniper') {
+    const barrelLen = r * 1.64;
+    const barrelH = Math.max(3.6, r * 0.25);
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    drawRoundedRectPath(ctx, barrelStartX + 2, -barrelH / 2 + 3, barrelLen, barrelH, 1.5);
+    ctx.fill();
+
+    drawRoundedRectPath(ctx, barrelStartX, -barrelH / 2, barrelLen, barrelH, 1.5);
+    ctx.fillStyle = '#4B5563';
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Barrel collar accent band
+    drawRoundedRectPath(ctx, barrelStartX + r * 0.44, -barrelH * 0.72, 4.2, barrelH * 1.44, 1.2);
+    ctx.fillStyle = collarFill;
+    ctx.fill();
+    ctx.stroke();
+
+    // Slotted muzzle brake
+    const mbX = barrelStartX + barrelLen - barrelH * 0.85;
+    const mbW = barrelH * 1.35;
+    const mbH = barrelH * 1.56;
+    drawRoundedRectPath(ctx, mbX, -mbH / 2, mbW, mbH, 1.3);
+    ctx.fillStyle = '#374151';
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(mbX + mbW * 0.36, -mbH * 0.34);
+    ctx.lineTo(mbX + mbW * 0.36, mbH * 0.34);
+    ctx.moveTo(mbX + mbW * 0.68, -mbH * 0.34);
+    ctx.lineTo(mbX + mbW * 0.68, mbH * 0.34);
+    ctx.stroke();
+
+    // Compact round turret + side optic scope
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+    ctx.beginPath();
+    ctx.arc(2, 3, r * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.5, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Side optical scope
+    drawRoundedRectPath(ctx, -r * 0.24, -r * 0.58, r * 0.56, 3.8, 1.2);
+    ctx.fillStyle = '#1F2937';
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = accentHex ?? '#38BDF8';
+    ctx.beginPath();
+    ctx.arc(r * 0.22, -r * 0.58 + 1.9, 1.15, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(-1, 0, r * 0.22, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+    ctx.fill();
+    ctx.strokeStyle = hatchStroke;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+  } else if (custom.turret === 'hex') {
+    const barrelLen = r * 1.42;
+    const barrelH = Math.max(4.4, r * 0.32);
+    const shroudLen = r * 1.02;
+
+    // Inner barrel tip
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    drawRoundedRectPath(ctx, barrelStartX + 2, -barrelH * 0.42 + 3, barrelLen, barrelH * 0.84, 1.5);
+    ctx.fill();
+
+    drawRoundedRectPath(ctx, barrelStartX, -barrelH * 0.42, barrelLen, barrelH * 0.84, 1.5);
+    ctx.fillStyle = '#374151';
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Tapered armored barrel shroud
+    ctx.beginPath();
+    ctx.moveTo(barrelStartX, -barrelH * 0.72);
+    ctx.lineTo(barrelStartX + shroudLen, -barrelH * 0.48);
+    ctx.lineTo(barrelStartX + shroudLen, barrelH * 0.48);
+    ctx.lineTo(barrelStartX, barrelH * 0.72);
+    ctx.closePath();
+    ctx.fillStyle = '#4B5563';
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1.4;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Collar accent strip on shroud
+    ctx.fillStyle = collarFill;
+    ctx.fillRect(barrelStartX + r * 0.42, -barrelH * 0.5, 3.2, barrelH);
+
+    // Hexagonal stealth turret
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+    traceHexagonPath(ctx, 2, 3, r * 0.6);
+    ctx.fill();
+
+    traceHexagonPath(ctx, 0, 0, r * 0.6);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.28, -r * 0.46);
+    ctx.lineTo(r * 0.28, -r * 0.46);
+    ctx.stroke();
+
+    traceHexagonPath(ctx, -1, 0, r * 0.26);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+    ctx.fill();
+    ctx.strokeStyle = hatchStroke;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+  } else {
+    // 'classic' barrel + dome turret
+    const barrelLen = r * 1.42;
+    const barrelH = Math.max(4.5, r * 0.34);
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    drawRoundedRectPath(ctx, barrelStartX + 2, -barrelH / 2 + 3, barrelLen, barrelH, 2);
+    ctx.fill();
+
+    drawRoundedRectPath(ctx, barrelStartX, -barrelH / 2, barrelLen, barrelH, 2);
+    ctx.fillStyle = '#4B5563';
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Barrel collar accent strip
+    drawRoundedRectPath(ctx, barrelStartX + r * 0.42, -barrelH * 0.66, 4, barrelH * 1.32, 1.2);
+    ctx.fillStyle = collarFill;
+    ctx.fill();
+    ctx.stroke();
+
+    // Muzzle brake
+    drawRoundedRectPath(
+      ctx,
+      barrelStartX + barrelLen - barrelH * 0.78,
+      -barrelH * 0.72,
+      barrelH,
+      barrelH * 1.44,
+      1.5
+    );
+    ctx.fillStyle = '#374151';
+    ctx.fill();
+    ctx.stroke();
+
+    // Circular raised turret dome with top hatch ring & specular crescent
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+    ctx.beginPath();
+    ctx.arc(2, 3, r * 0.56, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.56, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Specular highlight crescent
+    ctx.beginPath();
+    ctx.arc(-1.5, -1.5, r * 0.42, -Math.PI * 0.85, Math.PI * 0.15);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Top hatch ring
+    ctx.beginPath();
+    ctx.arc(-1, 0, r * 0.26, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    ctx.fill();
+    ctx.strokeStyle = hatchStroke;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+  }
 
   ctx.restore();
 

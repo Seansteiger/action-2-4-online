@@ -880,7 +880,8 @@ export function GameCanvas({
               } else {
                 const pred = predictedTankRef.current;
                 const obstacles = getTankObstaclesForMap(targetMapId);
-                const dynamicPolygons = getDynamicTankPolygons(activeLatest);
+                const renderedDynamicPolygons = getDynamicTankPolygons(snapshot);
+                const latestDynamicPolygons = getDynamicTankPolygons(activeLatest);
                 const { moveX, moveY } = inputManager.getCurrentTankInput();
                 const isRotating = Math.abs(moveX) > TANK_CONFIG.inputDeadzone;
 
@@ -935,7 +936,7 @@ export function GameCanvas({
                   obstacles,
                   tankSpeed,
                   tankDrift,
-                  dynamicPolygons
+                  renderedDynamicPolygons
                 );
                 pred.x = stepped.x;
                 pred.y = stepped.y;
@@ -979,7 +980,7 @@ export function GameCanvas({
                         obstacles,
                         tankSpeed,
                         tankDrift,
-                        dynamicPolygons
+                        latestDynamicPolygons
                       );
                       reconX = sim.x;
                       reconY = sim.y;
@@ -991,6 +992,15 @@ export function GameCanvas({
                     const errY = reconY - pred.y;
                     const errDist = Math.hypot(errX, errY);
 
+                    const isNearDynamic =
+                      renderedDynamicPolygons.length > 0 &&
+                      renderedDynamicPolygons.some(
+                        (poly) =>
+                          collideCirclePolygon(pred.x, pred.y, TANK_CONFIG.radius + 12, poly) !==
+                          null
+                      );
+                    const minErrDist = isNearDynamic ? 0.5 : 2.5;
+
                     if (errDist > 110) {
                       pred.x = reconX;
                       pred.y = reconY;
@@ -998,21 +1008,33 @@ export function GameCanvas({
                       pred.vy = reconVy;
                       pred.angle = serverTank.angle;
                       inputManager.setPredictedTankAngle(pred.angle);
-                    } else if (errDist >= 2.5) {
+                    } else if (errDist >= minErrDist) {
                       const blendT = Math.min(1, Math.max(0, (errDist - 30) / (110 - 30)));
-                      const rate = errDist <= 30 ? 6 : 6 + (11 - 6) * blendT;
+                      const baseRate = errDist <= 30 ? 6 : 6 + (11 - 6) * blendT;
+                      const rate = isNearDynamic ? Math.max(15, baseRate * 2) : baseRate;
                       const posAlpha = 1 - Math.exp(-rate * dtSec);
+                      pred.x += errX * posAlpha;
+                      pred.y += errY * posAlpha;
+                      if (isNearDynamic) {
+                        pred.vx += (reconVx - pred.vx) * posAlpha;
+                        pred.vy += (reconVy - pred.vy) * posAlpha;
+                      }
+                    }
+
+                    if (errDist >= minErrDist || renderedDynamicPolygons.length > 0) {
                       const clamped = resolveTankPositionAndVelocity(
-                        pred.x + errX * posAlpha,
-                        pred.y + errY * posAlpha,
+                        pred.x,
+                        pred.y,
                         pred.vx,
                         pred.vy,
                         TANK_CONFIG.radius,
                         obstacles,
-                        dynamicPolygons
+                        renderedDynamicPolygons
                       );
                       pred.x = clamped.x;
                       pred.y = clamped.y;
+                      pred.vx = clamped.vx;
+                      pred.vy = clamped.vy;
                     }
                   }
                 }

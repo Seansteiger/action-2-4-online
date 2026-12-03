@@ -150,7 +150,11 @@ export function VictoryModal({
                     #{index + 1}
                   </span>
                   {mode === 'tank' ? (
-                    <TankIcon color={displayColor} className="h-5 w-7 shrink-0" />
+                    <TankIcon
+                      color={displayColor}
+                      customization={player.tankCustomization}
+                      className="h-5 w-7 shrink-0"
+                    />
                   ) : (
                     <span
                       className="h-3 w-3 shrink-0 rounded-full"

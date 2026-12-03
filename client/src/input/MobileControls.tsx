@@ -637,13 +637,17 @@ export function MobileControls({
     }
   }, [customizing, paused, canEmote, mode, layout.showEmoteMenuButton]);
 
-  // Close emote popover on outside pointerdown or Escape
+  // Close emote popover on outside pointerdown (ignoring touches inside other MobileControls clusters) or Escape
   useEffect(() => {
     if (!emoteOpen) return;
     const handleOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest?.('[data-mobile-control-cluster="true"]')) {
+        return;
+      }
       if (
         emoteMenuClusterRef.current &&
-        !emoteMenuClusterRef.current.contains(e.target as Node)
+        !emoteMenuClusterRef.current.contains(target)
       ) {
         setEmoteOpen(false);
       }
@@ -1488,6 +1492,7 @@ export function MobileControls({
         <>
           {/* 1. ROTATE CLUSTER (Default Left: Rotate Left / Rotate Right) */}
           <div
+            data-mobile-control-cluster="true"
             style={rotateClusterStyle}
             onPointerDown={customizing ? startDrag('rotate') : undefined}
             onPointerMove={customizing ? moveDrag : undefined}
@@ -1554,6 +1559,7 @@ export function MobileControls({
 
           {/* 2. DRIVE CLUSTER (Default Right-Inner: Forward / Reverse) */}
           <div
+            data-mobile-control-cluster="true"
             style={driveClusterStyle}
             onPointerDown={customizing ? startDrag('drive') : undefined}
             onPointerMove={customizing ? moveDrag : undefined}
@@ -1618,6 +1624,7 @@ export function MobileControls({
 
           {/* 3. SHOOT CLUSTER (Default Right-Outer: Tactile FIRE button with radial reload ring) */}
           <div
+            data-mobile-control-cluster="true"
             style={shootClusterStyle}
             onPointerDown={customizing ? startDrag('shoot') : undefined}
             onPointerMove={customizing ? moveDrag : undefined}
@@ -1702,6 +1709,7 @@ export function MobileControls({
       {showRaceClusters && (
         <>
           <div
+            data-mobile-control-cluster="true"
             style={rotateClusterStyle}
             onPointerDown={customizing ? startDrag('rotate') : undefined}
             onPointerMove={customizing ? moveDrag : undefined}
@@ -1767,6 +1775,7 @@ export function MobileControls({
           </div>
 
           <div
+            data-mobile-control-cluster="true"
             style={shootClusterStyle}
             onPointerDown={customizing ? startDrag('shoot') : undefined}
             onPointerMove={customizing ? moveDrag : undefined}
@@ -1825,6 +1834,7 @@ export function MobileControls({
           {layout.showEmoteMenuButton && (
             <div
               ref={emoteMenuClusterRef}
+              data-mobile-control-cluster="true"
               style={emoteClusterStyle}
               onPointerDown={customizing ? startDrag('emote') : undefined}
               onPointerMove={customizing ? moveDrag : undefined}
@@ -1842,12 +1852,18 @@ export function MobileControls({
                   aria-expanded={!customizing ? emoteOpen : undefined}
                   disabled={customizing || paused || !canEmote}
                   onPointerDown={(e) => {
-                    if (customizing) return;
-                    e.stopPropagation();
-                  }}
-                  onClick={() => {
                     if (customizing || paused || !canEmote) return;
+                    e.preventDefault();
+                    e.stopPropagation();
                     setEmoteOpen((prev) => !prev);
+                  }}
+                  onKeyDown={(e) => {
+                    if (customizing || paused || !canEmote || e.repeat) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setEmoteOpen((prev) => !prev);
+                    }
                   }}
                   style={
                     emoteOpen
@@ -1890,9 +1906,24 @@ export function MobileControls({
                         type="button"
                         role="menuitem"
                         disabled={isEmoteCoolingDown}
-                        onClick={() => {
+                        onPointerDown={(e) => {
+                          if (customizing || paused || !canEmote || isEmoteCoolingDown) return;
+                          e.preventDefault();
+                          e.stopPropagation();
                           if (triggerEmote(opt.id)) {
                             setEmoteOpen(false);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (customizing || paused || !canEmote || isEmoteCoolingDown || e.repeat) {
+                            return;
+                          }
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (triggerEmote(opt.id)) {
+                              setEmoteOpen(false);
+                            }
                           }
                         }}
                         className={`flex items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color,opacity] duration-150 active:scale-[0.96] ${
@@ -1928,6 +1959,7 @@ export function MobileControls({
             return (
               <div
                 key={emoteId}
+                data-mobile-control-cluster="true"
                 style={quickClusterStyle}
                 onPointerDown={customizing ? startDrag(groupId) : undefined}
                 onPointerMove={customizing ? moveDrag : undefined}

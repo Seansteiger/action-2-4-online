@@ -4,6 +4,7 @@ import {
   RACE_CONFIG,
   SOCCER_CONFIG,
   TANK_CONFIG,
+  TANK_MAPS,
   TEAM_COLORS,
   type GameSnapshot,
   type RoomState,
@@ -201,6 +202,15 @@ export function HudOverlay({
       voiceState.speakingIds.includes(localPlayerId)
   );
   const pingIndicator = getPingIndicator(pingMs);
+  const tankMapInfo =
+    mode === 'tank' && snapshot?.mapId && snapshot.mapId in TANK_MAPS
+      ? TANK_MAPS[snapshot.mapId as keyof typeof TANK_MAPS]
+      : null;
+  const tankStageLabel = tankMapInfo
+    ? snapshot?.roundNumber !== undefined
+      ? `R${snapshot.roundNumber} · ${tankMapInfo.name}`
+      : tankMapInfo.name
+    : null;
 
   return (
     <div
@@ -288,6 +298,12 @@ export function HudOverlay({
                       style={{ backgroundColor: TEAM_COLORS[1] }}
                     />
                   </span>
+                </div>
+              )}
+
+              {tankStageLabel && (
+                <div className="flex items-center rounded-[10px] border border-white/12 bg-[#181715]/40 px-2.5 py-1 text-[10px] font-semibold text-[#A8A29E] [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] sm:text-[11px]">
+                  {tankStageLabel}
                 </div>
               )}
             </div>
@@ -550,6 +566,11 @@ export function HudOverlay({
             <div className="text-xl font-bold tracking-tight text-[#F5F5F4] sm:text-3xl">
               {snapshot.roundBanner}
             </div>
+            {snapshot.nextMapId && snapshot.nextMapId in TANK_MAPS && (
+              <div className="mt-2 inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-3 py-0.5 text-xs font-semibold tracking-wide text-amber-300">
+                Next Stage: {TANK_MAPS[snapshot.nextMapId].name}
+              </div>
+            )}
           </div>
         </div>
       )}

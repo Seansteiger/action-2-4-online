@@ -1232,7 +1232,7 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       {
         id: 'center_spinner_x',
         pivot: { x: 640, y: 360 },
-        angularSpeed: 0.65,
+        angularSpeed: 0.9,
         initialAngle: Math.PI / 4,
         localPolygons: [
           makeOrientedRect(0, 0, 275, 34, 0),

@@ -131,7 +131,7 @@ export class RotatingObstacleController {
   step(dtSec: number, tankBodies: ReadonlyArray<Matter.Body>, tankRadius: number): void {
     for (const item of this.items) {
       const deltaAngle = item.def.angularSpeed * dtSec;
-      item.angle = (item.angle + deltaAngle) % (Math.PI * 2);
+      item.angle = ((item.angle + deltaAngle) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
 
       Matter.Body.setAngle(item.body, item.angle);
       Matter.Body.setAngularVelocity(item.body, deltaAngle);
@@ -140,21 +140,36 @@ export class RotatingObstacleController {
         transformPolygon(p, item.def.pivot, item.angle)
       );
 
-      for (const tank of tankBodies) {
-        for (const poly of item.worldPolygons) {
-          const hit = collideCirclePolygon(
-            tank.position.x,
-            tank.position.y,
-            tankRadius + 1,
-            poly
-          );
-          if (hit) {
-            translateAndClampTank(
-              tank,
-              hit.nx * (hit.pen + 0.5),
-              hit.ny * (hit.pen + 0.5),
-              tankRadius
+      // Run 2 sweep passes so tanks wedged in a 90° V-notch resolve cleanly out of both arms
+      for (let pass = 0; pass < 2; pass++) {
+        for (const tank of tankBodies) {
+          for (const poly of item.worldPolygons) {
+            const hit = collideCirclePolygon(
+              tank.position.x,
+              tank.position.y,
+              tankRadius + 1,
+              poly
             );
+            if (hit) {
+              translateAndClampTank(
+                tank,
+                hit.nx * (hit.pen + 0.6),
+                hit.ny * (hit.pen + 0.6),
+                tankRadius
+              );
+              const rx = tank.position.x - item.def.pivot.x;
+              const ry = tank.position.y - item.def.pivot.y;
+              const armVx = (-item.def.angularSpeed * ry) / 60;
+              const armVy = (item.def.angularSpeed * rx) / 60;
+              const relVn =
+                (tank.velocity.x - armVx) * hit.nx + (tank.velocity.y - armVy) * hit.ny;
+              if (relVn < 0) {
+                Matter.Body.setVelocity(tank, {
+                  x: tank.velocity.x - relVn * hit.nx,
+                  y: tank.velocity.y - relVn * hit.ny,
+                });
+              }
+            }
           }
         }
       }

@@ -11,6 +11,7 @@ import {
   type RoomState,
   SOCKET_EVENTS,
   type ServerToClientEvents,
+  type TankCustomization,
   type TankEmoteEvent,
   type TankEmoteId,
   type VoicePeerState,
@@ -197,14 +198,32 @@ export class SocketClient {
     };
   }
 
-  createRoom(name: string, color?: string): void {
+  createRoom(
+    name: string,
+    color?: string,
+    tankCustomization?: Partial<TankCustomization>
+  ): void {
     this.ensureConnected();
-    this.emitEvent(SOCKET_EVENTS.ROOM_CREATE, { name, ...(color ? { color } : {}) });
+    this.emitEvent(SOCKET_EVENTS.ROOM_CREATE, {
+      name,
+      ...(color ? { color } : {}),
+      ...(tankCustomization ? { tankCustomization } : {}),
+    });
   }
 
-  joinRoom(code: string, name: string, color?: string): void {
+  joinRoom(
+    code: string,
+    name: string,
+    color?: string,
+    tankCustomization?: Partial<TankCustomization>
+  ): void {
     this.ensureConnected();
-    this.emitEvent(SOCKET_EVENTS.ROOM_JOIN, { code, name, ...(color ? { color } : {}) });
+    this.emitEvent(SOCKET_EVENTS.ROOM_JOIN, {
+      code,
+      name,
+      ...(color ? { color } : {}),
+      ...(tankCustomization ? { tankCustomization } : {}),
+    });
   }
 
   leaveRoom(): void {
@@ -222,6 +241,10 @@ export class SocketClient {
 
   selectColor(color: string): void {
     this.emitEvent(SOCKET_EVENTS.ROOM_SELECT_COLOR, { color });
+  }
+
+  selectTankCustomization(customization: Partial<TankCustomization>): void {
+    this.emitEvent(SOCKET_EVENTS.ROOM_SELECT_TANK_CUSTOMIZATION, { customization });
   }
 
   updateSettings(settings: Partial<RoomSettings>): void {
@@ -725,6 +748,15 @@ export class SocketClient {
       const rotators = s1.tankMapState.rotators.map((nextRotator) => {
         const prevRotator = prevRotatorById.get(nextRotator.id);
         if (!prevRotator) {
+          return nextRotator;
+        }
+        const angularDiff = Math.abs(
+          Math.atan2(
+            Math.sin(nextRotator.angle - prevRotator.angle),
+            Math.cos(nextRotator.angle - prevRotator.angle)
+          )
+        );
+        if (angularDiff > 0.5) {
           return nextRotator;
         }
         return {

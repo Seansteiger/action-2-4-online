@@ -102,8 +102,14 @@ export class GameLoop {
     this.io = io;
     this.roomCode = roomCode;
     this.modeId = modeId;
-    this.players = players.map((p) => ({ ...p }));
-    this.settings = { ...settings };
+    this.players = players.map((p) => ({
+      ...p,
+      ...(p.tankCustomization ? { tankCustomization: { ...p.tankCustomization } } : {}),
+    }));
+    this.settings = {
+      ...settings,
+      tankStageQueue: [...(settings.tankStageQueue ?? DEFAULT_ROOM_SETTINGS.tankStageQueue)],
+    };
     this.callbacks = callbacks;
 
     this.mode = createModeInstance(modeId);
@@ -214,6 +220,10 @@ export class GameLoop {
     this.physicsTick += 1;
 
     if (this.phase === 'countdown') {
+      if (this.mode instanceof TankMode) {
+        this.mode.stepCountdown(PHYSICS_TICK_MS);
+      }
+
       this.countdownTicks += 1;
       const elapsedSec = Math.floor(this.countdownTicks / PHYSICS_TICK_HZ);
       const nextCountdown = Math.max(0, COUNTDOWN_SECONDS - elapsedSec);

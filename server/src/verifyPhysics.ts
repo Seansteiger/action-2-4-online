@@ -1,17 +1,21 @@
 import assert from 'node:assert/strict';
 import Matter from 'matter-js';
 import {
+  ALL_TANK_MAP_IDS,
   ARENA_HEIGHT,
   ARENA_WIDTH,
   buildTaperedCapsuleVertices,
   collideCirclePolygon,
   DEFAULT_ROOM_SETTINGS,
+  DEFAULT_TANK_CUSTOMIZATION,
   distanceToTrackCenterline,
   ensureClockwise,
   getTankBulletSpeed,
   getTankTurnRate,
   lerpAngle,
   PHYSICS_TICK_MS,
+  PLAYER_COLOR_NAMES,
+  PLAYER_COLORS,
   RACE_TRACKS,
   SOCCER_GOAL_HEIGHTS,
   SOCKET_EVENTS,
@@ -24,6 +28,7 @@ import {
   type RaceTrackId,
   type RoomSettings,
   type RoomState,
+  type TankCustomization,
   type TankDriftPreset,
   type TankMapId,
   type Vec2,
@@ -1643,31 +1648,86 @@ function testPolygonMathHelpers(): void {
 
 function testCornerChutesRotator(): void {
   const mode = new TankMode();
-  mode.init(makePlayers(2), makeTankSettings({ tankMap: 'corner_chutes' }));
+  mode.init(makePlayers(2), makeTankSettings({ tankMap: 'corner_chutes', tankReloadMs: 2000 }));
 
-  const initSnap = mode.getSnapshot(0, 'playing', 0);
+  const initSnap = mode.getSnapshot(0, 'countdown', 3);
   const initRotator = initSnap.tankMapState?.rotators[0];
   assert.ok(initRotator, 'corner_chutes must expose center_spinner_x rotator');
-  const startAngle = initRotator.angle;
+  const countdownStartAngle = initRotator.angle;
 
-  // Step 60 ticks (1 second) -> angle should advance by ~0.65 rad
+  // 1. stepCountdown rotates center_spinner_x cleanly during countdown (~0.9 rad in 1s)
+  for (let i = 0; i < 60; i++) {
+    mode.stepCountdown(PHYSICS_TICK_MS);
+  }
+  const afterCountdown1s = mode.getSnapshot(60, 'countdown', 2).tankMapState!.rotators[0];
+  const countdownDelta = shortestAngleDiff(afterCountdown1s.angle, countdownStartAngle);
+  assert.ok(
+    Math.abs(countdownDelta - 0.9) < 0.03,
+    `Expected ~0.9 rad rotator advance during 1s countdown, got ${countdownDelta.toFixed(4)}`
+  );
+
+  // 2. Active step continues advancing ~0.9 rad in 1s
+  const playStartAngle = afterCountdown1s.angle;
   for (let i = 0; i < 60; i++) {
     mode.step(PHYSICS_TICK_MS);
   }
-  const after1s = mode.getSnapshot(60, 'playing', 0).tankMapState!.rotators[0];
-  const deltaAngle = shortestAngleDiff(after1s.angle, startAngle);
+  const after1s = mode.getSnapshot(120, 'playing', 0).tankMapState!.rotators[0];
+  const deltaAngle = shortestAngleDiff(after1s.angle, playStartAngle);
   assert.ok(
-    Math.abs(deltaAngle - 0.65) < 0.03,
-    `Expected ~0.65 rad rotator advance in 1s, got ${deltaAngle.toFixed(4)}`
+    Math.abs(deltaAngle - 0.9) < 0.03,
+    `Expected ~0.9 rad rotator advance in 1s, got ${deltaAngle.toFixed(4)}`
   );
 
-  // Place p1 overlapping the center spinner arm and step -> tank is pushed cleanly clear of spinner & within arena bounds
-  mode.setTankPoseForTest('p1', 640 + 70, 360, 0);
-  for (let i = 0; i < 6; i++) {
-    mode.step(PHYSICS_TICK_MS);
+  // 3. V-pocket bullet shot at (450, 360) toward (640, 360) bounces cleanly out of 90-degree pocket
+  const vPocketMode = new TankMode();
+  vPocketMode.init(makePlayers(2), makeTankSettings({ tankMap: 'corner_chutes', tankReloadMs: 2000 }));
+  vPocketMode.setTankPoseForTest('p2', 1075, 565, (-3 * Math.PI) / 4);
+  vPocketMode.setTankPoseForTest('p1', 450, 360, 0);
+  vPocketMode.applyInput('p1', { seq: 1, moveX: 0, moveY: 0, action: true });
+  vPocketMode.step(PHYSICS_TICK_MS);
+  vPocketMode.applyInput('p1', { seq: 2, moveX: 0, moveY: 0, action: false });
+  // Move p1 out of the return path so we purely test V-pocket bounce survival
+  vPocketMode.setTankPoseForTest('p1', 205, 155, 0);
+
+  let vPocketBounced = false;
+  let ticksSurvivedAfterBounce = 0;
+  let vPocketPrematureExplosion = false;
+  for (let tick = 0; tick < 45; tick++) {
+    const events = vPocketMode.step(PHYSICS_TICK_MS);
+    const bullets = vPocketMode.getBulletsDebug().filter((b) => b.ownerId === 'p1');
+    if (bullets.length === 1 && bullets[0].bounces === 1) {
+      vPocketBounced = true;
+      ticksSurvivedAfterBounce += 1;
+      if (ticksSurvivedAfterBounce >= 6) break;
+    } else if (vPocketBounced && bullets.length === 0 && events.some((e) => e.type === 'explosion')) {
+      vPocketPrematureExplosion = true;
+      break;
+    }
   }
-  const p1After = mode.getTankDebug('p1')!;
-  const rotAfter = mode.getSnapshot(66, 'playing', 0).tankMapState!.rotators[0];
+  assert.ok(vPocketBounced, 'V-pocket shot at (450,360)->(640,360) must bounce cleanly');
+  assert.ok(
+    !vPocketPrematureExplosion && ticksSurvivedAfterBounce >= 6,
+    `V-pocket bullet must survive >=6 ticks after bounce without exploding on inner arm (survived=${ticksSurvivedAfterBounce})`
+  );
+  vPocketMode.destroy();
+
+  // 4. Tank in the arm's sweep path gets smoothly pushed with 0 overlap and stays in bounds
+  const sweepMode = new TankMode();
+  sweepMode.init(makePlayers(2), makeTankSettings({ tankMap: 'corner_chutes', tankReloadMs: 2000 }));
+  sweepMode.setTankPoseForTest('p2', 1075, 565, (-3 * Math.PI) / 4);
+  // Place p1 directly in the arm sweep path (initialAngle = PI/4 -> arm extends along PI/4 and 3PI/4;
+  // at radius 95 ahead of clockwise sweep at angle PI/4 + 0.14)
+  const initSweepRot = sweepMode.getSnapshot(0, 'playing', 0).tankMapState!.rotators[0];
+  const armSweepAngle = initSweepRot.angle + 0.14;
+  const startSweepX = initSweepRot.pivot.x + Math.cos(armSweepAngle) * 95;
+  const startSweepY = initSweepRot.pivot.y + Math.sin(armSweepAngle) * 95;
+  sweepMode.setTankPoseForTest('p1', startSweepX, startSweepY, 0);
+
+  for (let i = 0; i < 24; i++) {
+    sweepMode.step(PHYSICS_TICK_MS);
+  }
+  const p1After = sweepMode.getTankDebug('p1')!;
+  const rotAfter = sweepMode.getSnapshot(24, 'playing', 0).tankMapState!.rotators[0];
   assert.ok(
     p1After.x >= 24 + TANK_CONFIG.radius - 1e-3 &&
       p1After.x <= ARENA_WIDTH - 24 - TANK_CONFIG.radius + 1e-3 &&
@@ -1675,12 +1735,28 @@ function testCornerChutesRotator(): void {
       p1After.y <= ARENA_HEIGHT - 24 - TANK_CONFIG.radius + 1e-3,
     `Tank pushed by rotator must stay inside arena bounds, got (${p1After.x}, ${p1After.y})`
   );
-  // Also ensure tank is not deeply overlapping rotator pivot bar anymore
-  const distFromCenter = Math.hypot(p1After.x - rotAfter.pivot.x, p1After.y - rotAfter.pivot.y);
-  assert.ok(distFromCenter > 20, 'Tank should be pushed clear of overlapping spinner bar');
+  const pushedDist = Math.hypot(p1After.x - startSweepX, p1After.y - startSweepY);
+  assert.ok(pushedDist > 5, `Expected tank in sweep path to be smoothly pushed (>5px), moved ${pushedDist.toFixed(2)}px`);
+
+  // Verify 0 overlap with every transformed rotator polygon
+  for (const localPoly of rotAfter.localPolygons) {
+    const cos = Math.cos(rotAfter.angle);
+    const sin = Math.sin(rotAfter.angle);
+    const worldPoly = localPoly.map((v) => ({
+      x: rotAfter.pivot.x + v.x * cos - v.y * sin,
+      y: rotAfter.pivot.y + v.x * sin + v.y * cos,
+    }));
+    const overlap = collideCirclePolygon(p1After.x, p1After.y, TANK_CONFIG.radius, worldPoly);
+    assert.equal(
+      overlap,
+      null,
+      `Tank swept by rotator must have 0 overlap after step, got pen=${overlap?.pen}`
+    );
+  }
+  sweepMode.destroy();
 
   mode.destroy();
-  console.log('[PASS] Corner Chutes Rotator: advances angle smoothly and sweeps overlapping tanks safely in bounds');
+  console.log('[PASS] Corner Chutes Rotator: countdown spin, 0.9 rad/s, V-pocket bounce, and 0-overlap tangential sweep verified');
 }
 
 function testSlantAlleyShortcutGates(): void {
@@ -1820,6 +1896,289 @@ function testXCutterSeamDebounce(): void {
   console.log('[PASS] X-Cutter Seam Debounce: bullet survived chevron miter seam with 1 bounce');
 }
 
+function triggerDeterministicTankRoundWin(
+  mode: TankMode,
+  mapId: TankMapId,
+  seqBase: number
+): { bannerSnap: GameSnapshot; nextRoundSnap: GameSnapshot; nextSeq: number } {
+  const sp = TANK_MAPS[mapId].spawns[0];
+  const clearAngle = findClearestTankAngle(mapId, sp.x, sp.y, TANK_CONFIG.radius + 4);
+  const targetX = sp.x + Math.cos(clearAngle) * 58;
+  const targetY = sp.y + Math.sin(clearAngle) * 58;
+
+  mode.setTankPoseForTest('p1', sp.x, sp.y, clearAngle);
+  mode.setTankPoseForTest('p2', targetX, targetY, clearAngle + Math.PI);
+
+  let seq = seqBase;
+  mode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: true });
+  mode.step(PHYSICS_TICK_MS);
+  mode.applyInput('p1', { seq: seq++, moveX: 0, moveY: 0, action: false });
+
+  let bannerSnap: GameSnapshot | null = null;
+  for (let i = 0; i < 60; i++) {
+    mode.step(PHYSICS_TICK_MS);
+    const snap = mode.getSnapshot(1000 + i, 'playing', 0);
+    if (snap.roundBanner) {
+      bannerSnap = snap;
+      break;
+    }
+  }
+  assert.ok(bannerSnap, `${mapId}: expected roundBanner after eliminating p2`);
+
+  let nextRoundSnap: GameSnapshot | null = null;
+  for (let i = 0; i < 150; i++) {
+    mode.step(PHYSICS_TICK_MS);
+    const snap = mode.getSnapshot(2000 + i, 'playing', 0);
+    if (!snap.roundBanner) {
+      nextRoundSnap = snap;
+      break;
+    }
+  }
+  assert.ok(nextRoundSnap, `${mapId}: expected next round to start after pause`);
+
+  return { bannerSnap, nextRoundSnap, nextSeq: seq };
+}
+
+function testTankPlaylistStageRotation(): void {
+  const playlist: TankMapId[] = ['octagon', 'corner_chutes', 'slant_alley'];
+  const players = makePlayers(2);
+  const mode = new TankMode();
+  mode.init(
+    players,
+    makeTankSettings({
+      tankMap: 'rocks',
+      tankStageMode: 'playlist',
+      tankStageQueue: playlist,
+      tankWinScore: 7,
+      tankReloadMs: 2000,
+    })
+  );
+
+  const r1 = mode.getSnapshot(0, 'playing', 0);
+  assert.equal(r1.roundNumber, 1, 'Round 1 should report roundNumber=1');
+  assert.equal(r1.mapId, 'octagon', 'Round 1 mapId should be octagon');
+  assert.equal(r1.tankMapState?.mapId, 'octagon');
+  assert.equal(r1.nextMapId, undefined, 'nextMapId must be undefined mid-round');
+
+  // Round 1 -> Round 2 (corner_chutes)
+  const t1 = triggerDeterministicTankRoundWin(mode, 'octagon', 1);
+  assert.equal(
+    t1.bannerSnap.nextMapId,
+    'corner_chutes',
+    'Round 1 banner should announce nextMapId=corner_chutes'
+  );
+  assert.equal(t1.nextRoundSnap.roundNumber, 2);
+  assert.equal(t1.nextRoundSnap.mapId, 'corner_chutes');
+  assert.equal(t1.nextRoundSnap.tankMapState?.mapId, 'corner_chutes');
+  assert.equal(t1.nextRoundSnap.nextMapId, undefined);
+  assert.ok(
+    (t1.nextRoundSnap.tankMapState?.rotators.length ?? 0) > 0,
+    'corner_chutes must have active rotator after stage switch'
+  );
+
+  const freshCorner = new TankMode();
+  freshCorner.init(players, makeTankSettings({ tankMap: 'corner_chutes' }));
+  assert.equal(
+    mode.getWallBodyCountDebug(),
+    freshCorner.getWallBodyCountDebug(),
+    'Switched corner_chutes wallBody count must match fresh arena (zero leaked walls)'
+  );
+  assert.equal(
+    mode.getWorldBodyCountDebug(),
+    freshCorner.getWorldBodyCountDebug(),
+    'Switched corner_chutes total world body count must match fresh arena'
+  );
+  freshCorner.destroy();
+
+  // Round 2 -> Round 3 (slant_alley)
+  const t2 = triggerDeterministicTankRoundWin(mode, 'corner_chutes', t1.nextSeq);
+  assert.equal(t2.bannerSnap.nextMapId, 'slant_alley');
+  assert.equal(t2.nextRoundSnap.roundNumber, 3);
+  assert.equal(t2.nextRoundSnap.mapId, 'slant_alley');
+  assert.equal(t2.nextRoundSnap.tankMapState?.mapId, 'slant_alley');
+  assert.equal(
+    t2.nextRoundSnap.tankMapState?.gates.length,
+    7,
+    'slant_alley must have 7 active shortcut gates after stage switch'
+  );
+
+  const freshSlant = new TankMode();
+  freshSlant.init(players, makeTankSettings({ tankMap: 'slant_alley' }));
+  assert.equal(
+    mode.getWallBodyCountDebug(),
+    freshSlant.getWallBodyCountDebug(),
+    'Switched slant_alley wallBody count must match fresh arena (zero leaked walls)'
+  );
+  assert.equal(
+    mode.getWorldBodyCountDebug(),
+    freshSlant.getWorldBodyCountDebug(),
+    'Switched slant_alley total world body count must match fresh arena'
+  );
+  freshSlant.destroy();
+
+  // Round 3 -> Round 4 (loops back to octagon)
+  const t3 = triggerDeterministicTankRoundWin(mode, 'slant_alley', t2.nextSeq);
+  assert.equal(t3.bannerSnap.nextMapId, 'octagon');
+  assert.equal(t3.nextRoundSnap.roundNumber, 4);
+  assert.equal(t3.nextRoundSnap.mapId, 'octagon');
+  assert.equal(t3.nextRoundSnap.tankMapState?.mapId, 'octagon');
+
+  const freshOctagon = new TankMode();
+  freshOctagon.init(players, makeTankSettings({ tankMap: 'octagon' }));
+  assert.equal(mode.getWallBodyCountDebug(), freshOctagon.getWallBodyCountDebug());
+  assert.equal(mode.getWorldBodyCountDebug(), freshOctagon.getWorldBodyCountDebug());
+  freshOctagon.destroy();
+
+  mode.destroy();
+  console.log(
+    '[PASS] Playlist Stage Rotation: octagon -> corner_chutes (rotator) -> slant_alley (gates) -> octagon with zero leaked bodies'
+  );
+}
+
+function testTankRandomStageRotation(): void {
+  const mode = new TankMode();
+  mode.init(
+    makePlayers(2),
+    makeTankSettings({
+      tankStageMode: 'random',
+      tankWinScore: 15,
+      tankReloadMs: 2000,
+    })
+  );
+
+  const visitedMaps: TankMapId[] = [];
+  let seq = 1;
+  let currentSnap = mode.getSnapshot(0, 'playing', 0);
+  assert.equal(currentSnap.roundNumber, 1);
+  let currentMap = currentSnap.mapId as TankMapId;
+  assert.ok(ALL_TANK_MAP_IDS.includes(currentMap), `Invalid random Round 1 map: ${currentMap}`);
+  visitedMaps.push(currentMap);
+
+  for (let resetIdx = 0; resetIdx < 6; resetIdx++) {
+    const res = triggerDeterministicTankRoundWin(mode, currentMap, seq);
+    seq = res.nextSeq;
+    const nextMap = res.nextRoundSnap.mapId as TankMapId;
+    assert.ok(ALL_TANK_MAP_IDS.includes(nextMap), `Invalid random map: ${nextMap}`);
+    assert.notEqual(
+      nextMap,
+      currentMap,
+      `Random stage rotation must not repeat back-to-back (${currentMap} -> ${nextMap})`
+    );
+    assert.equal(res.nextRoundSnap.roundNumber, resetIdx + 2);
+
+    const p1 = mode.getTankDebug('p1')!;
+    const p2 = mode.getTankDebug('p2')!;
+    assert.ok(p1.alive && p2.alive, `Round ${resetIdx + 2}: both players must spawn alive`);
+    assert.equal(
+      circleOverlapsTankMap(nextMap, p1.x, p1.y, TANK_CONFIG.radius),
+      false,
+      `${nextMap}: p1 spawn overlaps wall`
+    );
+    assert.equal(
+      circleOverlapsTankMap(nextMap, p2.x, p2.y, TANK_CONFIG.radius),
+      false,
+      `${nextMap}: p2 spawn overlaps wall`
+    );
+
+    currentMap = nextMap;
+    visitedMaps.push(nextMap);
+  }
+
+  mode.destroy();
+  console.log(
+    `[PASS] Random Stage Rotation: 6 round resets with zero back-to-back repeats & valid spawns (${visitedMaps.join(' -> ')})`
+  );
+}
+
+function testColorsAndTankCustomization(): void {
+  assert.equal(PLAYER_COLORS.length, 20, 'Expected 20 player colors');
+  for (const hex of PLAYER_COLORS) {
+    assert.ok(
+      typeof PLAYER_COLOR_NAMES[hex] === 'string' && PLAYER_COLOR_NAMES[hex].length > 0,
+      `Missing color name for ${hex}`
+    );
+  }
+
+  const { io, roomStates, errors } = createMockServer();
+  const manager = new RoomManager(io);
+
+  // Create room using 11th color & custom tank parts
+  manager.createRoom('host-1', 'Alpha', PLAYER_COLORS[10], {
+    hull: 'sleek',
+    accent: 'cyan',
+  });
+  let state = roomStates[roomStates.length - 1];
+  const host = state.players.find((p) => p.id === 'host-1')!;
+  assert.equal(host.color, PLAYER_COLORS[10]);
+  assert.deepEqual(host.tankCustomization, {
+    hull: 'sleek',
+    turret: DEFAULT_TANK_CUSTOMIZATION.turret,
+    pattern: DEFAULT_TANK_CUSTOMIZATION.pattern,
+    accent: 'cyan',
+  });
+
+  // Join with 20th color & mix of valid/invalid customization fields
+  manager.joinRoom('p-2', state.code, 'Bravo', PLAYER_COLORS[19], {
+    hull: 'bogus_hull' as TankCustomization['hull'],
+    turret: 'twin',
+  });
+  state = roomStates[roomStates.length - 1];
+  const p2 = state.players.find((p) => p.id === 'p-2')!;
+  assert.equal(p2.color, PLAYER_COLORS[19]);
+  assert.deepEqual(p2.tankCustomization, {
+    hull: 'standard',
+    turret: 'twin',
+    pattern: 'solid',
+    accent: 'match',
+  });
+
+  // Update color to another new palette color & partially update customization
+  manager.selectColor('p-2', PLAYER_COLORS[13]);
+  manager.selectTankCustomization('p-2', { pattern: 'chevron', accent: 'gold' });
+  state = roomStates[roomStates.length - 1];
+  const p2Updated = state.players.find((p) => p.id === 'p-2')!;
+  assert.equal(p2Updated.color, PLAYER_COLORS[13]);
+  assert.deepEqual(p2Updated.tankCustomization, {
+    hull: 'standard',
+    turret: 'twin',
+    pattern: 'chevron',
+    accent: 'gold',
+  });
+
+  // Add bot & check distinct customization + stage settings validation
+  manager.addBot('host-1');
+  state = roomStates[roomStates.length - 1];
+  const bot = state.players.find((p) => p.isBot)!;
+  assert.ok(bot.tankCustomization, 'Bot should receive preset tankCustomization');
+
+  manager.updateSettings('host-1', {
+    tankStageMode: 'playlist',
+    tankStageQueue: ['octagon', 'not_a_real_map' as TankMapId, 'corner_chutes'],
+  });
+  state = roomStates[roomStates.length - 1];
+  assert.equal(state.settings.tankStageMode, 'playlist');
+  assert.deepEqual(state.settings.tankStageQueue, ['octagon', 'corner_chutes']);
+
+  manager.updateSettings('host-1', {
+    tankStageQueue: [],
+  });
+  state = roomStates[roomStates.length - 1];
+  assert.deepEqual(state.settings.tankStageQueue, [state.settings.tankMap]);
+  assert.equal(errors.length, 0, `Unexpected errors: ${errors.join(', ')}`);
+
+  // Verify TankMode snapshot preserves tankCustomization on tank entities
+  const mode = new TankMode();
+  mode.init(state.players, state.settings);
+  const snap = mode.getSnapshot(0, 'playing', 0);
+  const snapP2 = snap.entities.find((e) => e.kind === 'tank' && e.id === 'p-2');
+  assert.deepEqual(snapP2?.tankCustomization, p2Updated.tankCustomization);
+  mode.destroy();
+
+  manager.handleDisconnect('p-2');
+  manager.handleDisconnect('host-1');
+  console.log('[PASS] 20 Colors & Tank Customization: RoomManager validation, partial merge, bot presets & snapshot propagation verified');
+}
+
 testTankTreadControls();
 testBulletBounceAndDestroy();
 testReloadTimer();
@@ -1842,4 +2201,7 @@ testPolygonMathHelpers();
 testCornerChutesRotator();
 testSlantAlleyShortcutGates();
 testXCutterSeamDebounce();
+testTankPlaylistStageRotation();
+testTankRandomStageRotation();
+testColorsAndTankCustomization();
 console.log('ALL VERIFICATION CHECKS PASSED');

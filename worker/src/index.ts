@@ -4,6 +4,7 @@ import {
   type GameModeId,
   type PlayerInput,
   type RoomSettings,
+  type TankCustomization,
   type VoiceSignalPayload,
 } from '@action24/shared';
 import { RoomManager } from '../../server/src/RoomManager.js';
@@ -164,14 +165,22 @@ export class GameServerDO extends DurableObject<Env> {
       case SOCKET_EVENTS.ROOM_CREATE: {
         const name = typeof payload?.name === 'string' ? payload.name : '';
         const color = typeof payload?.color === 'string' ? payload.color : undefined;
-        this.roomManager.createRoom(socketId, name, color);
+        const tankCustomization =
+          payload?.tankCustomization && typeof payload.tankCustomization === 'object'
+            ? (payload.tankCustomization as Partial<TankCustomization>)
+            : undefined;
+        this.roomManager.createRoom(socketId, name, color, tankCustomization);
         break;
       }
       case SOCKET_EVENTS.ROOM_JOIN: {
         const code = typeof payload?.code === 'string' ? payload.code : '';
         const name = typeof payload?.name === 'string' ? payload.name : '';
         const color = typeof payload?.color === 'string' ? payload.color : undefined;
-        this.roomManager.joinRoom(socketId, code, name, color);
+        const tankCustomization =
+          payload?.tankCustomization && typeof payload.tankCustomization === 'object'
+            ? (payload.tankCustomization as Partial<TankCustomization>)
+            : undefined;
+        this.roomManager.joinRoom(socketId, code, name, color, tankCustomization);
         break;
       }
       case SOCKET_EVENTS.ROOM_LEAVE: {
@@ -188,6 +197,14 @@ export class GameServerDO extends DurableObject<Env> {
       case SOCKET_EVENTS.ROOM_SELECT_COLOR: {
         const color = typeof payload?.color === 'string' ? payload.color : '';
         this.roomManager.selectColor(socketId, color);
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_SELECT_TANK_CUSTOMIZATION: {
+        const customization =
+          payload?.customization && typeof payload.customization === 'object'
+            ? (payload.customization as Partial<TankCustomization>)
+            : {};
+        this.roomManager.selectTankCustomization(socketId, customization);
         break;
       }
       case SOCKET_EVENTS.ROOM_UPDATE_SETTINGS: {

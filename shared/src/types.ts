@@ -3,6 +3,7 @@ import type {
   RaceTrackId,
   RoomSettings,
   SoccerGoalSize,
+  TankCustomization,
   TankDriftPreset,
   TankMapId,
   TankMapTheme,
@@ -46,6 +47,7 @@ export interface PlayerInfo {
   score: number;
   connected: boolean;
   isBot?: boolean;
+  tankCustomization?: TankCustomization;
 }
 
 export type EntityKind =
@@ -97,6 +99,7 @@ export interface EntityState {
   aimPower?: number;
   trail?: Vec2[];
   lastInputSeq?: number;
+  tankCustomization?: TankCustomization;
 }
 
 export type GameEventType =
@@ -167,6 +170,8 @@ export interface GameSnapshot {
   teamScores?: [number, number];
   winnerText?: string;
   roundBanner?: string;
+  roundNumber?: number;
+  nextMapId?: TankMapId;
   mapId?: TankMapId | RaceTrackId | 'pitch';
   tankMapState?: TankMapRuntimeState;
   winScore?: number;
@@ -228,6 +233,7 @@ export const SOCKET_EVENTS = {
   ROOM_LEAVE: 'room:leave',
   ROOM_SELECT_MODE: 'room:selectMode',
   ROOM_SELECT_COLOR: 'room:selectColor',
+  ROOM_SELECT_TANK_CUSTOMIZATION: 'room:selectTankCustomization',
   ROOM_UPDATE_SETTINGS: 'room:updateSettings',
   ROOM_TOGGLE_READY: 'room:toggleReady',
   ROOM_ADD_BOT: 'room:addBot',
@@ -249,11 +255,23 @@ export const SOCKET_EVENTS = {
 } as const;
 
 export interface ClientToServerEvents {
-  [SOCKET_EVENTS.ROOM_CREATE]: (payload: { name: string; color?: string }) => void;
-  [SOCKET_EVENTS.ROOM_JOIN]: (payload: { code: string; name: string; color?: string }) => void;
+  [SOCKET_EVENTS.ROOM_CREATE]: (payload: {
+    name: string;
+    color?: string;
+    tankCustomization?: Partial<TankCustomization>;
+  }) => void;
+  [SOCKET_EVENTS.ROOM_JOIN]: (payload: {
+    code: string;
+    name: string;
+    color?: string;
+    tankCustomization?: Partial<TankCustomization>;
+  }) => void;
   'room:leave': () => void;
   'room:selectMode': (payload: { mode: GameModeId }) => void;
   [SOCKET_EVENTS.ROOM_SELECT_COLOR]: (payload: { color: string }) => void;
+  [SOCKET_EVENTS.ROOM_SELECT_TANK_CUSTOMIZATION]: (payload: {
+    customization: Partial<TankCustomization>;
+  }) => void;
   'room:updateSettings': (payload: Partial<RoomSettings>) => void;
   'room:toggleReady': () => void;
   'room:addBot': () => void;

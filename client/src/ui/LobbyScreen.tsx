@@ -1,16 +1,20 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
+  ALL_TANK_MAP_IDS,
   DEFAULT_ROOM_SETTINGS,
+  DEFAULT_TANK_CUSTOMIZATION,
   MAX_PLAYERS,
   MIN_PLAYERS,
   PLAYER_COLOR_NAMES,
   PLAYER_COLORS,
   RACE_HANDLING_CONFIG,
   RACE_TRACKS,
+  sanitizeTankCustomization,
   TANK_DEFAULT_SPEED,
   TANK_DRIFT_CONFIG,
   TANK_MAPS,
+  TANK_MAX_STAGE_QUEUE,
   TANK_SPEED_OPTIONS,
   TEAM_COLORS,
   type GameModeId,
@@ -18,11 +22,18 @@ import {
   type RaceTrackId,
   type RoomState,
   type SoccerGoalSize,
+  type TankCustomization,
   type TankDriftPreset,
   type TankMapId,
+  type TankStageMode,
 } from '@action24/shared';
 import { socketClient } from '../network/SocketClient';
 import type { VoiceUiState } from '../network/VoiceChatManager';
+import {
+  getTankBuildSummary,
+  TANK_ACCENT_LABELS,
+  TankCustomizerModal,
+} from './TankCustomizerModal';
 import { TankIcon } from './TankIcon';
 
 export interface LobbyScreenProps {
@@ -43,22 +54,7 @@ export interface LobbyScreenProps {
 
 const NAME_STORAGE_KEY = 'action24_player_name';
 const COLOR_STORAGE_KEY = 'action24_player_color';
-const TANK_MAP_IDS: readonly TankMapId[] = [
-  'rocks',
-  'big_block',
-  'stony_wood',
-  'fortress',
-  'spiral',
-  'zones',
-  'edgy',
-  'octagon',
-  'prism_pillars',
-  'prism_ring',
-  'x_cutter',
-  'corner_chutes',
-  'slant_alley',
-  'hourglass',
-];
+const TANK_CUSTOM_STORAGE_KEY = 'action24_tank_customization_v1';
 const TANK_RELOAD_OPTIONS: ReadonlyArray<{ value: 2000 | 4000 | 5000; label: string }> = [
   { value: 2000, label: '2.0s Fast' },
   { value: 4000, label: '4.0s Classic' },
@@ -105,6 +101,40 @@ function getInitialColor(): string {
     // Ignore storage errors in restricted environments
   }
   return PLAYER_COLORS[0];
+}
+
+function getInitialTankCustomization(): TankCustomization {
+  try {
+    const saved = window.localStorage.getItem(TANK_CUSTOM_STORAGE_KEY);
+    if (saved) {
+      return sanitizeTankCustomization(JSON.parse(saved));
+    }
+  } catch {
+    // Ignore storage errors or malformed JSON
+  }
+  return { ...DEFAULT_TANK_CUSTOMIZATION };
+}
+
+function buildVariedStageQueue(count: number): TankMapId[] {
+  const targetCount = Math.max(1, Math.min(TANK_MAX_STAGE_QUEUE, Math.floor(count)));
+  const queue: TankMapId[] = [];
+  while (queue.length < targetCount) {
+    const batch = [...ALL_TANK_MAP_IDS];
+    for (let i = batch.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [batch[i], batch[j]] = [batch[j], batch[i]];
+    }
+    if (queue.length > 0 && batch.length > 1 && batch[0] === queue[queue.length - 1]) {
+      [batch[0], batch[1]] = [batch[1], batch[0]];
+    }
+    for (const mapId of batch) {
+      queue.push(mapId);
+      if (queue.length >= targetCount) {
+        break;
+      }
+    }
+  }
+  return queue;
 }
 
 function getInitialRoomCode(): string {
@@ -428,85 +458,463 @@ function SettingPillGroup<T extends string | number | boolean>({
   );
 }
 
-function ColorSwatchPicker({
-  label,
-  selectedColor,
+function YourTankCard({
+  color,
+  customization,
   takenColors,
+  colorLockedReason,
   disabled = false,
-  onSelect,
+  onSelectColor,
+  onOpenCustomizer,
 }: {
-  label: string;
-  selectedColor: string;
+  color: string;
+  customization: TankCustomization;
   takenColors?: ReadonlySet<string>;
+  colorLockedReason?: string;
   disabled?: boolean;
-  onSelect: (hex: string) => void;
+  onSelectColor: (hex: string) => void;
+  onOpenCustomizer: () => void;
 }): JSX.Element {
-  return (
-    <div className="flex flex-col gap-2">
-      <span className="text-xs font-semibold text-[#A8A29E]">{label}</span>
-      <div
-        role="radiogroup"
-        aria-label={label}
-        className="grid grid-cols-5 gap-2"
-      >
-        {PLAYER_COLORS.map((hex) => {
-          const isSelected = hex === selectedColor;
-          const isTaken = Boolean(takenColors?.has(hex));
-          const isDisabled = disabled || isTaken;
-          const colorName = PLAYER_COLOR_NAMES[hex] ?? hex;
+  const colorLocked = Boolean(colorLockedReason);
+  const colorName = colorLocked ? 'Team Color' : (PLAYER_COLOR_NAMES[color] ?? color);
+  const buildSummary = getTankBuildSummary(customization);
+  const accentTag =
+    customization.accent !== 'match'
+      ? ` · ${TANK_ACCENT_LABELS[customization.accent] ?? customization.accent} Trim`
+      : '';
+  const quickSwatches = PLAYER_COLORS.slice(0, 8);
+  const extraColorCount = Math.max(0, PLAYER_COLORS.length - quickSwatches.length);
 
-          return (
-            <button
-              key={hex}
-              type="button"
-              role="radio"
-              aria-checked={isSelected}
-              aria-label={colorName}
-              title={isTaken ? 'Taken' : colorName}
-              disabled={isDisabled}
-              onClick={() => {
-                if (!isDisabled) {
-                  onSelect(hex);
-                }
-              }}
-              className={`group relative flex items-center justify-center rounded-[10px] border px-1.5 py-1.5 transition-[transform,background-color,border-color,opacity] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5F5F4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#22201D] ${
-                isSelected
-                  ? 'border-[#F5F5F4] bg-[#2C2925] ring-1 ring-[#F5F5F4]'
-                  : 'border-[#3A3631] bg-[#181715]'
-              } ${
-                isTaken
-                  ? 'cursor-not-allowed opacity-25'
-                  : disabled
-                    ? 'cursor-not-allowed opacity-50'
-                    : 'cursor-pointer hover:border-[#575049] hover:bg-[#22201D] active:scale-[0.96]'
-              }`}
-            >
-              <TankIcon
-                color={hex}
-                className="h-6 w-9 transition-transform duration-150 -rotate-6 group-hover:rotate-0"
-              />
-              {isSelected && (
-                <span
-                  aria-hidden="true"
-                  className="absolute right-1 top-1 flex h-3 w-3 items-center justify-center rounded-full bg-[#F5F5F4] text-[#181715]"
-                >
+  return (
+    <div className="flex flex-col gap-2.5 rounded-[14px] border border-[#3A3631] bg-[#181715]/85 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-[#A8A29E]">Your Tank</span>
+        <button
+          type="button"
+          onClick={onOpenCustomizer}
+          className="inline-flex items-center gap-1.5 rounded-[9px] border border-[#D97706]/60 bg-[#D97706]/15 px-2.5 py-1 text-xs font-bold text-[#F59E0B] transition-[transform,background-color,border-color,color] duration-150 hover:border-[#D97706] hover:bg-[#D97706] hover:text-[#181715] active:scale-[0.97] cursor-pointer"
+        >
+          <span>Customize Tank</span>
+        </button>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <div className="flex h-12 w-16 shrink-0 items-center justify-center rounded-[10px] border border-[#3A3631] bg-[#22201D]">
+          <TankIcon
+            color={color}
+            customization={customization}
+            className="h-9 w-14 drop-shadow"
+          />
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/25"
+              style={{ backgroundColor: color }}
+            />
+            <span className="truncate text-sm font-bold text-[#F5F5F4]">
+              {colorName}
+            </span>
+          </div>
+          <span className="truncate text-[11px] font-medium text-[#A8A29E]">
+            {buildSummary}
+            {accentTag}
+          </span>
+        </div>
+      </div>
+
+      {!colorLocked ? (
+        <div
+          role="radiogroup"
+          aria-label="Quick color select"
+          className="flex flex-wrap items-center gap-1.5 pt-0.5"
+        >
+          {quickSwatches.map((hex) => {
+            const isSelected = hex === color;
+            const isTaken = Boolean(takenColors?.has(hex));
+            const isDisabled = disabled || isTaken;
+            const swatchName = PLAYER_COLOR_NAMES[hex] ?? hex;
+
+            return (
+              <button
+                key={hex}
+                type="button"
+                role="radio"
+                aria-checked={isSelected}
+                aria-label={isTaken ? `${swatchName} (Taken)` : swatchName}
+                title={isTaken ? `${swatchName} (Taken)` : swatchName}
+                disabled={isDisabled}
+                onClick={() => {
+                  if (!isDisabled) {
+                    onSelectColor(hex);
+                  }
+                }}
+                className={`relative flex h-6 w-6 items-center justify-center rounded-full border transition-[transform,box-shadow,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5F5F4] ${
+                  isSelected
+                    ? 'border-[#F5F5F4] ring-2 ring-[#F5F5F4]/80 ring-offset-1 ring-offset-[#181715]'
+                    : 'border-black/40'
+                } ${
+                  isTaken
+                    ? 'cursor-not-allowed opacity-25'
+                    : disabled
+                      ? 'cursor-not-allowed opacity-50'
+                      : 'cursor-pointer hover:scale-110 active:scale-95'
+                }`}
+                style={{ backgroundColor: hex }}
+              >
+                {isSelected && (
                   <svg
                     viewBox="0 0 12 12"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth={2.2}
+                    strokeWidth={2.5}
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    className="h-2 w-2"
+                    aria-hidden="true"
+                    className="h-3 w-3 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
                   >
                     <path d="M2.5 6.5 4.8 8.8 9.5 3.5" />
                   </svg>
-                </span>
-              )}
+                )}
+              </button>
+            );
+          })}
+
+          {extraColorCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenCustomizer}
+              title="Browse all 20 colors & parts"
+              className="inline-flex h-6 items-center rounded-full border border-[#3A3631] bg-[#22201D] px-2 text-[11px] font-bold text-[#A8A29E] transition-[background-color,border-color,color] duration-150 hover:border-[#575049] hover:bg-[#2C2925] hover:text-[#F5F5F4] cursor-pointer"
+            >
+              +{extraColorCount}
             </button>
-          );
-        })}
+          )}
+        </div>
+      ) : (
+        <p className="text-[11px] font-medium text-amber-300/90">
+          {colorLockedReason}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const STAGE_MODE_OPTIONS: ReadonlyArray<{
+  value: TankStageMode;
+  label: string;
+}> = [
+  { value: 'single', label: 'Single' },
+  { value: 'playlist', label: 'Per Round' },
+  { value: 'random', label: 'Random' },
+];
+
+function TankStageSelector({
+  stageMode,
+  tankMap,
+  stageQueue,
+  winScore,
+  isHost,
+  editingRoundIndex,
+  onChangeEditingRoundIndex,
+}: {
+  stageMode: TankStageMode;
+  tankMap: TankMapId;
+  stageQueue: TankMapId[];
+  winScore: number;
+  isHost: boolean;
+  editingRoundIndex: number | null;
+  onChangeEditingRoundIndex: (next: number | null) => void;
+}): JSX.Element {
+  const activeEditingIndex =
+    isHost &&
+    stageMode === 'playlist' &&
+    editingRoundIndex !== null &&
+    editingRoundIndex < stageQueue.length
+      ? editingRoundIndex
+      : null;
+
+  const isQueueFull = stageQueue.length >= TANK_MAX_STAGE_QUEUE;
+
+  const handleModeSelect = (nextMode: TankStageMode): void => {
+    if (!isHost || nextMode === stageMode) {
+      return;
+    }
+    onChangeEditingRoundIndex(null);
+    if (nextMode === 'playlist' && stageQueue.length === 0) {
+      socketClient.updateSettings({
+        tankStageMode: nextMode,
+        tankStageQueue: [tankMap],
+      });
+      return;
+    }
+    socketClient.updateSettings({ tankStageMode: nextMode });
+  };
+
+  const handleRemoveRound = (index: number): void => {
+    if (!isHost || stageQueue.length <= 1) {
+      return;
+    }
+    const nextQueue = stageQueue.filter((_, i) => i !== index);
+    if (activeEditingIndex !== null) {
+      if (activeEditingIndex === index) {
+        onChangeEditingRoundIndex(null);
+      } else if (activeEditingIndex > index) {
+        onChangeEditingRoundIndex(activeEditingIndex - 1);
+      }
+    }
+    socketClient.updateSettings({ tankStageQueue: nextQueue });
+  };
+
+  const handleMapClickInPlaylist = (mapId: TankMapId): void => {
+    if (!isHost) {
+      return;
+    }
+    if (activeEditingIndex !== null) {
+      const nextQueue = [...stageQueue];
+      nextQueue[activeEditingIndex] = mapId;
+      onChangeEditingRoundIndex(null);
+      socketClient.updateSettings({ tankStageQueue: nextQueue });
+      return;
+    }
+    if (isQueueFull) {
+      return;
+    }
+    socketClient.updateSettings({ tankStageQueue: [...stageQueue, mapId] });
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-[#A8A29E]">Map</span>
+        <div
+          role="radiogroup"
+          aria-label="Stage selection mode"
+          className="inline-flex rounded-[9px] border border-[#3A3631] bg-[#181715] p-0.5"
+        >
+          {STAGE_MODE_OPTIONS.map((opt) => {
+            const active = opt.value === stageMode;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                disabled={!isHost}
+                onClick={() => handleModeSelect(opt.value)}
+                className={`rounded-[7px] px-2.5 py-1 text-[11px] font-bold transition-[transform,background-color,color] duration-150 ${
+                  active
+                    ? 'bg-[#D97706] text-[#181715]'
+                    : 'text-[#A8A29E] hover:text-[#F5F5F4]'
+                } ${
+                  isHost
+                    ? 'cursor-pointer active:scale-[0.97]'
+                    : 'cursor-default opacity-90'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
+
+      {stageMode === 'single' && (
+        <div className="flex max-h-28 flex-wrap gap-1 overflow-y-auto pr-0.5 sm:max-h-none sm:gap-1.5 sm:overflow-visible [@media(max-height:500px)]:max-h-20 [@media(max-height:500px)]:overflow-y-auto">
+          {ALL_TANK_MAP_IDS.map((id) => {
+            const active = id === tankMap;
+            return (
+              <button
+                key={id}
+                type="button"
+                disabled={!isHost}
+                onClick={() => {
+                  if (isHost && !active) {
+                    socketClient.updateSettings({ tankMap: id });
+                  }
+                }}
+                className={`rounded-[8px] border px-2 py-0.5 text-[11px] font-semibold transition-[transform,background-color,border-color,color] duration-150 sm:px-2.5 sm:py-1 sm:text-xs ${
+                  active
+                    ? 'border-[#D97706] bg-[#2C2925] text-[#F5F5F4]'
+                    : 'border-[#3A3631] bg-[#181715] text-[#A8A29E]'
+                } ${
+                  isHost
+                    ? 'cursor-pointer hover:border-[#575049] hover:text-[#F5F5F4] active:scale-[0.98]'
+                    : 'cursor-default opacity-90'
+                }`}
+              >
+                {TANK_MAPS[id].name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {stageMode === 'playlist' && (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 rounded-[12px] border border-[#3A3631] bg-[#181715] p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-[#A8A29E]">
+                  Round Queue
+                </span>
+                <span className="rounded bg-[#22201D] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#D6D3D1] tabular-nums">
+                  {stageQueue.length}/{TANK_MAX_STAGE_QUEUE}
+                </span>
+              </div>
+
+              {isHost && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeEditingRoundIndex(null);
+                      socketClient.updateSettings({
+                        tankStageQueue: buildVariedStageQueue(winScore),
+                      });
+                    }}
+                    className="rounded-[7px] border border-[#D97706]/50 bg-[#D97706]/15 px-2 py-0.5 text-[11px] font-bold text-[#F59E0B] transition-[background-color,border-color,color] duration-150 hover:border-[#D97706] hover:bg-[#D97706] hover:text-[#181715] cursor-pointer active:scale-[0.97]"
+                  >
+                    Fill {winScore}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeEditingRoundIndex(null);
+                      socketClient.updateSettings({
+                        tankStageQueue: [tankMap],
+                      });
+                    }}
+                    className="rounded-[7px] border border-[#3A3631] bg-[#22201D] px-2 py-0.5 text-[11px] font-semibold text-[#A8A29E] transition-[background-color,color] duration-150 hover:bg-[#2C2925] hover:text-[#F5F5F4] cursor-pointer active:scale-[0.97]"
+                  >
+                    Reset
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {activeEditingIndex !== null && (
+              <span className="text-[11px] font-semibold text-[#F59E0B]">
+                Pick a map below to replace R{activeEditingIndex + 1}
+              </span>
+            )}
+
+            <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
+              {stageQueue.map((mapId, index) => {
+                const mapName = TANK_MAPS[mapId]?.name ?? mapId;
+                const isEditing = activeEditingIndex === index;
+
+                if (!isHost) {
+                  return (
+                    <span
+                      key={`${mapId}-${index}`}
+                      className="inline-flex items-center gap-1 rounded-[8px] border border-[#3A3631] bg-[#22201D] px-2 py-1 text-[11px] font-semibold text-[#E7E5E4]"
+                    >
+                      <span className="font-mono text-[#D97706] tabular-nums">
+                        R{index + 1}
+                      </span>
+                      <span className="text-[#575049]">·</span>
+                      <span>{mapName}</span>
+                    </span>
+                  );
+                }
+
+                return (
+                  <div
+                    key={`${mapId}-${index}`}
+                    className={`inline-flex items-center rounded-[8px] border transition-[border-color,background-color] duration-150 ${
+                      isEditing
+                        ? 'border-[#D97706] bg-[#2C2925] ring-1 ring-[#D97706]'
+                        : 'border-[#3A3631] bg-[#22201D] hover:border-[#575049]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeEditingRoundIndex(isEditing ? null : index)
+                      }
+                      title={
+                        isEditing
+                          ? 'Cancel replacing this round'
+                          : `Click to replace Round ${index + 1}`
+                      }
+                      className="inline-flex items-center gap-1 py-1 pl-2 pr-1.5 text-[11px] font-semibold text-[#F5F5F4] cursor-pointer"
+                    >
+                      <span className="font-mono text-[#D97706] tabular-nums">
+                        R{index + 1}
+                      </span>
+                      <span className="text-[#575049]">·</span>
+                      <span>{mapName}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={stageQueue.length <= 1}
+                      aria-label={`Remove Round ${index + 1}`}
+                      title={
+                        stageQueue.length <= 1
+                          ? 'At least 1 round required'
+                          : `Remove Round ${index + 1}`
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRemoveRound(index);
+                      }}
+                      className="mr-1 inline-flex h-4 w-4 items-center justify-center rounded text-xs leading-none text-[#A8A29E] transition-colors hover:bg-[#3A3631] hover:text-[#F5F5F4] disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <p className="text-[11px] text-[#A8A29E]">
+              Rounds play in order and loop if the match continues.
+            </p>
+          </div>
+
+          {isHost && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[11px] font-medium text-[#A8A29E]">
+                {activeEditingIndex !== null
+                  ? `Select stage for R${activeEditingIndex + 1}:`
+                  : isQueueFull
+                    ? `Queue full (${TANK_MAX_STAGE_QUEUE}/${TANK_MAX_STAGE_QUEUE}) — click a round chip above to replace it.`
+                    : 'Click a map to append as next round:'}
+              </span>
+              <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto pr-0.5 sm:max-h-none sm:gap-1.5 sm:overflow-visible [@media(max-height:500px)]:max-h-20 [@media(max-height:500px)]:overflow-y-auto">
+                {ALL_TANK_MAP_IDS.map((id) => {
+                  const disabled = activeEditingIndex === null && isQueueFull;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => handleMapClickInPlaylist(id)}
+                      className={`rounded-[8px] border px-2 py-0.5 text-[11px] font-semibold transition-[transform,background-color,border-color,color] duration-150 sm:px-2.5 sm:py-1 sm:text-xs ${
+                        activeEditingIndex !== null
+                          ? 'border-[#D97706]/45 bg-[#181715] text-[#F5F5F4] hover:border-[#D97706] hover:bg-[#2C2925] cursor-pointer active:scale-[0.97]'
+                          : disabled
+                            ? 'border-[#3A3631] bg-[#181715] text-[#A8A29E] opacity-40 cursor-not-allowed'
+                            : 'border-[#3A3631] bg-[#181715] text-[#A8A29E] hover:border-[#575049] hover:text-[#F5F5F4] cursor-pointer active:scale-[0.97]'
+                      }`}
+                    >
+                      {activeEditingIndex === null ? `+ ${TANK_MAPS[id].name}` : TANK_MAPS[id].name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {stageMode === 'random' && (
+        <div className="rounded-[12px] border border-[#3A3631] bg-[#181715] px-3 py-2.5 text-xs font-medium text-[#D6D3D1]">
+          A different random stage from all 14 maps loads every round (no back-to-back repeats).
+        </div>
+      )}
     </div>
   );
 }
@@ -528,9 +936,48 @@ export function LobbyScreen({
 }: LobbyScreenProps): JSX.Element {
   const [name, setName] = useState<string>(getInitialName);
   const [selectedColor, setSelectedColor] = useState<string>(getInitialColor);
+  const [tankCustomization, setTankCustomization] = useState<TankCustomization>(
+    getInitialTankCustomization
+  );
+  const [customizerOpen, setCustomizerOpen] = useState(false);
+  const [editingRoundIndex, setEditingRoundIndex] = useState<number | null>(null);
   const [joinCode, setJoinCode] = useState<string>(getInitialRoomCode);
   const [copied, setCopied] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+
+  const localPlayerFromRoom =
+    room && localPlayerId
+      ? (room.players.find((p) => p.id === localPlayerId) ?? null)
+      : null;
+
+  useEffect(() => {
+    if (!localPlayerFromRoom?.tankCustomization) {
+      return;
+    }
+    const synced = sanitizeTankCustomization(localPlayerFromRoom.tankCustomization);
+    setTankCustomization((prev) => {
+      if (
+        prev.hull === synced.hull &&
+        prev.turret === synced.turret &&
+        prev.pattern === synced.pattern &&
+        prev.accent === synced.accent
+      ) {
+        return prev;
+      }
+      try {
+        window.localStorage.setItem(TANK_CUSTOM_STORAGE_KEY, JSON.stringify(synced));
+      } catch {
+        // Ignore storage errors
+      }
+      return synced;
+    });
+  }, [localPlayerFromRoom?.tankCustomization]);
+
+  useEffect(() => {
+    if (room === null) {
+      setEditingRoundIndex(null);
+    }
+  }, [room]);
 
   const handleNameChange = (value: string): void => {
     setName(value);
@@ -550,10 +997,21 @@ export function LobbyScreen({
     }
   };
 
+  const handleTankCustomizationSave = (next: TankCustomization): TankCustomization => {
+    const clean = sanitizeTankCustomization(next);
+    setTankCustomization(clean);
+    try {
+      window.localStorage.setItem(TANK_CUSTOM_STORAGE_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage errors
+    }
+    return clean;
+  };
+
   const handleCreateRoom = (): void => {
     const cleanName = sanitizeName(name);
     handleNameChange(cleanName);
-    socketClient.createRoom(cleanName, selectedColor);
+    socketClient.createRoom(cleanName, selectedColor, tankCustomization);
   };
 
   const handleJoinRoom = (e?: FormEvent): void => {
@@ -564,7 +1022,7 @@ export function LobbyScreen({
     }
     const cleanName = sanitizeName(name);
     handleNameChange(cleanName);
-    socketClient.joinRoom(cleanCode, cleanName, selectedColor);
+    socketClient.joinRoom(cleanCode, cleanName, selectedColor, tankCustomization);
   };
 
   if (room === null) {
@@ -572,109 +1030,123 @@ export function LobbyScreen({
     const canJoin = connected && cleanJoinCode.length === 4;
 
     return (
-      <div
-        className="lobby-asphalt-bg flex h-full w-full flex-col overflow-y-auto px-4 py-4 sm:px-6 sm:py-6 [@media(max-height:500px)]:py-2"
-        style={{
-          paddingLeft: 'max(1rem, env(safe-area-inset-left))',
-          paddingRight: 'max(1rem, env(safe-area-inset-right))',
-          paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
-        }}
-      >
-        <header className="mx-auto flex w-full max-w-md items-center justify-between">
-          <ConnectionStatus connected={connected} pingMs={pingMs} />
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#3A3631] bg-[#22201D] px-3 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer"
-          >
-            <SettingsIcon className="h-3.5 w-3.5 text-[#A8A29E]" />
-            <span>Settings</span>
-          </button>
-        </header>
-
-        <main className="mx-auto my-auto flex w-full max-w-md flex-col gap-5 py-6 [@media(max-height:500px)]:gap-3 [@media(max-height:500px)]:py-3">
-          <div className="flex flex-col items-center gap-3 text-center [@media(max-height:500px)]:gap-1.5">
-            <ActionEmblem className="h-20 w-20 [@media(max-height:500px)]:h-14 [@media(max-height:500px)]:w-14" />
-            <h1 className="text-3xl font-black tracking-tight text-[#F5F5F4] sm:text-4xl">
-              Action <span className="text-[#D97706] tabular-nums">2-4</span>
-            </h1>
-          </div>
-
-          <ErrorBanner error={error} onClearError={onClearError} />
-
-          <section className="flex flex-col gap-4 rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] sm:p-5">
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="player-name-input"
-                className="text-xs font-semibold text-[#A8A29E]"
-              >
-                Name
-              </label>
-              <input
-                id="player-name-input"
-                type="text"
-                value={name}
-                maxLength={16}
-                onChange={(e) => handleNameChange(e.target.value)}
-                placeholder="Player"
-                className="w-full rounded-[10px] border border-[#3A3631] bg-[#181715] px-3.5 py-2.5 text-base font-semibold text-[#F5F5F4] placeholder-[#A8A29E]/50 outline-none transition-[border-color] duration-150 focus:border-[#D97706]"
-              />
-            </div>
-
-            <ColorSwatchPicker
-              label="Color"
-              selectedColor={selectedColor}
-              onSelect={handleColorSave}
-            />
-
+      <>
+        <div
+          className="lobby-asphalt-bg flex h-full w-full flex-col overflow-y-auto px-4 py-4 sm:px-6 sm:py-6 [@media(max-height:500px)]:py-2"
+          style={{
+            paddingLeft: 'max(1rem, env(safe-area-inset-left))',
+            paddingRight: 'max(1rem, env(safe-area-inset-right))',
+            paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
+          }}
+        >
+          <header className="mx-auto flex w-full max-w-md items-center justify-between">
+            <ConnectionStatus connected={connected} pingMs={pingMs} />
             <button
               type="button"
-              disabled={!connected}
-              onClick={handleCreateRoom}
-              className="w-full rounded-[10px] bg-[#D97706] px-5 py-3 text-base font-bold text-[#181715] transition-[transform,background-color] duration-150 hover:bg-[#B45309] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+              onClick={onOpenSettings}
+              className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#3A3631] bg-[#22201D] px-3 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer"
             >
-              Create Room
+              <SettingsIcon className="h-3.5 w-3.5 text-[#A8A29E]" />
+              <span>Settings</span>
             </button>
+          </header>
 
-            <div className="border-t border-[#3A3631]" />
+          <main className="mx-auto my-auto flex w-full max-w-md flex-col gap-5 py-6 [@media(max-height:500px)]:gap-3 [@media(max-height:500px)]:py-3">
+            <div className="flex flex-col items-center gap-3 text-center [@media(max-height:500px)]:gap-1.5">
+              <ActionEmblem className="h-20 w-20 [@media(max-height:500px)]:h-14 [@media(max-height:500px)]:w-14" />
+              <h1 className="text-3xl font-black tracking-tight text-[#F5F5F4] sm:text-4xl">
+                Action <span className="text-[#D97706] tabular-nums">2-4</span>
+              </h1>
+            </div>
 
-            <form onSubmit={handleJoinRoom} className="flex flex-col gap-1.5">
-              <label
-                htmlFor="room-code-input"
-                className="text-xs font-semibold text-[#A8A29E]"
-              >
-                Room Code
-              </label>
-              <div className="flex gap-2">
-                <input
-                  id="room-code-input"
-                  type="text"
-                  value={joinCode}
-                  maxLength={4}
-                  onChange={(e) =>
-                    setJoinCode(
-                      e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4)
-                    )
-                  }
-                  placeholder="ABCD"
-                  className="w-full min-w-0 rounded-[10px] border border-[#3A3631] bg-[#181715] px-3 py-2.5 text-center font-mono text-lg font-bold tracking-[0.22em] text-[#F5F5F4] uppercase placeholder-[#A8A29E]/40 outline-none transition-[border-color] duration-150 focus:border-[#D97706] tabular-nums"
-                />
-                <button
-                  type="submit"
-                  disabled={!canJoin}
-                  className={`shrink-0 rounded-[10px] px-5 py-2.5 text-sm font-bold transition-[transform,background-color] duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${
-                    canJoin
-                      ? 'bg-[#C2410C] text-[#F5F5F4] hover:bg-[#9A3412]'
-                      : 'bg-[#2C2925] text-[#A8A29E]'
-                  }`}
+            <ErrorBanner error={error} onClearError={onClearError} />
+
+            <section className="flex flex-col gap-4 rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] sm:p-5">
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="player-name-input"
+                  className="text-xs font-semibold text-[#A8A29E]"
                 >
-                  Join
-                </button>
+                  Name
+                </label>
+                <input
+                  id="player-name-input"
+                  type="text"
+                  value={name}
+                  maxLength={16}
+                  onChange={(e) => handleNameChange(e.target.value)}
+                  placeholder="Player"
+                  className="w-full rounded-[10px] border border-[#3A3631] bg-[#181715] px-3.5 py-2.5 text-base font-semibold text-[#F5F5F4] placeholder-[#A8A29E]/50 outline-none transition-[border-color] duration-150 focus:border-[#D97706]"
+                />
               </div>
-            </form>
-          </section>
-        </main>
-      </div>
+
+              <YourTankCard
+                color={selectedColor}
+                customization={tankCustomization}
+                onSelectColor={handleColorSave}
+                onOpenCustomizer={() => setCustomizerOpen(true)}
+              />
+
+              <button
+                type="button"
+                disabled={!connected}
+                onClick={handleCreateRoom}
+                className="w-full rounded-[10px] bg-[#D97706] px-5 py-3 text-base font-bold text-[#181715] transition-[transform,background-color] duration-150 hover:bg-[#B45309] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+              >
+                Create Room
+              </button>
+
+              <div className="border-t border-[#3A3631]" />
+
+              <form onSubmit={handleJoinRoom} className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="room-code-input"
+                  className="text-xs font-semibold text-[#A8A29E]"
+                >
+                  Room Code
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="room-code-input"
+                    type="text"
+                    value={joinCode}
+                    maxLength={4}
+                    onChange={(e) =>
+                      setJoinCode(
+                        e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4)
+                      )
+                    }
+                    placeholder="ABCD"
+                    className="w-full min-w-0 rounded-[10px] border border-[#3A3631] bg-[#181715] px-3 py-2.5 text-center font-mono text-lg font-bold tracking-[0.22em] text-[#F5F5F4] uppercase placeholder-[#A8A29E]/40 outline-none transition-[border-color] duration-150 focus:border-[#D97706] tabular-nums"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!canJoin}
+                    className={`shrink-0 rounded-[10px] px-5 py-2.5 text-sm font-bold transition-[transform,background-color] duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${
+                      canJoin
+                        ? 'bg-[#C2410C] text-[#F5F5F4] hover:bg-[#9A3412]'
+                        : 'bg-[#2C2925] text-[#A8A29E]'
+                    }`}
+                  >
+                    Join
+                  </button>
+                </div>
+              </form>
+            </section>
+          </main>
+        </div>
+
+        <TankCustomizerModal
+          open={customizerOpen}
+          onClose={() => setCustomizerOpen(false)}
+          color={selectedColor}
+          customization={tankCustomization}
+          onSelectColor={handleColorSave}
+          onChangeCustomization={(next) => {
+            handleTankCustomizationSave(next);
+          }}
+        />
+      </>
     );
   }
 
@@ -684,8 +1156,30 @@ export function LobbyScreen({
   const inviteUrl = `${window.location.origin}/?room=${room.code}`;
   const slots: Array<0 | 1 | 2 | 3> = [0, 1, 2, 3];
   const canStart = connected && room.players.length >= MIN_PLAYERS;
-  const showTeamBadges =
-    room.mode === 'soccer' || (room.mode === 'tank' && settings.tankTeamMode);
+  const isTankTeamMode = room.mode === 'tank' && settings.tankTeamMode;
+  const isSoccerMode = room.mode === 'soccer';
+  const showTeamBadges = isSoccerMode || isTankTeamMode;
+  const colorLockedReason = isTankTeamMode
+    ? 'Primary color uses Team Red/Blue in 2v2 — chassis, turret & trim still show!'
+    : isSoccerMode
+      ? 'Primary color uses Team Red/Blue in Soccer — chassis, turret & trim still show!'
+      : undefined;
+  const activeTankColor =
+    (isTankTeamMode || isSoccerMode) && localPlayer
+      ? (TEAM_COLORS[localPlayer.team] ?? TEAM_COLORS[0])
+      : (localPlayer?.color ?? selectedColor);
+  const activeTankCustomization = localPlayer?.tankCustomization
+    ? sanitizeTankCustomization(localPlayer.tankCustomization)
+    : tankCustomization;
+  const takenColors = new Set(
+    room.players
+      .filter((p) => p.id !== localPlayerId && !p.isBot)
+      .map((p) => p.color)
+  );
+  const stageMode: TankStageMode = settings.tankStageMode ?? 'single';
+  const stageQueue: TankMapId[] = settings.tankStageQueue?.length
+    ? settings.tankStageQueue
+    : [settings.tankMap];
 
   const modeTabs: ReadonlyArray<{ id: GameModeId; label: string }> = [
     { id: 'tank', label: 'Tank' },
@@ -716,8 +1210,9 @@ export function LobbyScreen({
   };
 
   return (
-    <div
-      className="lobby-asphalt-bg h-full w-full overflow-y-auto px-4 py-3 sm:px-6 sm:py-5 [@media(max-height:500px)]:py-2"
+    <>
+      <div
+        className="lobby-asphalt-bg h-full w-full overflow-y-auto px-4 py-3 sm:px-6 sm:py-5 [@media(max-height:500px)]:py-2"
       style={{
         paddingLeft: 'max(1rem, env(safe-area-inset-left))',
         paddingRight: 'max(1rem, env(safe-area-inset-right))',
@@ -946,7 +1441,11 @@ export function LobbyScreen({
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         {room.mode === 'tank' ? (
-                          <TankIcon color={displayColor} className="h-5 w-7 shrink-0" />
+                          <TankIcon
+                            color={displayColor}
+                            customization={player.tankCustomization}
+                            className="h-5 w-7 shrink-0"
+                          />
                         ) : (
                           <span
                             className="h-3 w-3 shrink-0 rounded-full"
@@ -1018,26 +1517,20 @@ export function LobbyScreen({
                 })}
               </div>
 
-              {!showTeamBadges && (
-                <div className="mt-1 border-t border-[#332F2B] pt-3">
-                  <ColorSwatchPicker
-                    label="Your Color"
-                    selectedColor={localPlayer?.color ?? selectedColor}
-                    takenColors={
-                      new Set(
-                        room.players
-                          .filter((p) => p.id !== localPlayerId && !p.isBot)
-                          .map((p) => p.color)
-                      )
-                    }
-                    disabled={!connected}
-                    onSelect={(hex) => {
-                      handleColorSave(hex);
-                      socketClient.selectColor(hex);
-                    }}
-                  />
-                </div>
-              )}
+              <div className="mt-1 border-t border-[#332F2B] pt-3">
+                <YourTankCard
+                  color={activeTankColor}
+                  customization={activeTankCustomization}
+                  takenColors={takenColors}
+                  colorLockedReason={colorLockedReason}
+                  disabled={!connected}
+                  onSelectColor={(hex) => {
+                    handleColorSave(hex);
+                    socketClient.selectColor(hex);
+                  }}
+                  onOpenCustomizer={() => setCustomizerOpen(true)}
+                />
+              </div>
             </div>
 
             {isHost && room.players.length < MAX_PLAYERS && (
@@ -1087,16 +1580,14 @@ export function LobbyScreen({
 
             {room.mode === 'tank' && (
               <div className="flex flex-col gap-3 divide-y divide-[#3A3631]">
-                <SettingPillGroup
-                  label="Map"
-                  compact
-                  options={TANK_MAP_IDS.map((id) => ({
-                    value: id,
-                    label: TANK_MAPS[id].name,
-                  }))}
-                  selectedValue={settings.tankMap}
+                <TankStageSelector
+                  stageMode={stageMode}
+                  tankMap={settings.tankMap}
+                  stageQueue={stageQueue}
+                  winScore={settings.tankWinScore}
                   isHost={isHost}
-                  onSelect={(tankMap) => socketClient.updateSettings({ tankMap })}
+                  editingRoundIndex={editingRoundIndex}
+                  onChangeEditingRoundIndex={setEditingRoundIndex}
                 />
 
                 <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-3">
@@ -1268,5 +1759,23 @@ export function LobbyScreen({
         </div>
       </div>
     </div>
+
+      <TankCustomizerModal
+        open={customizerOpen}
+        onClose={() => setCustomizerOpen(false)}
+        color={activeTankColor}
+        customization={activeTankCustomization}
+        takenColors={takenColors}
+        colorLockedReason={colorLockedReason}
+        onSelectColor={(hex) => {
+          handleColorSave(hex);
+          socketClient.selectColor(hex);
+        }}
+        onChangeCustomization={(next) => {
+          const clean = handleTankCustomizationSave(next);
+          socketClient.selectTankCustomization(clean);
+        }}
+      />
+    </>
   );
 }

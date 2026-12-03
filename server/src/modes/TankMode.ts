@@ -1,5 +1,6 @@
 import Matter from 'matter-js';
 import {
+  ALL_TANK_MAP_IDS,
   ARENA_HEIGHT,
   ARENA_WIDTH,
   buildTaperedCapsuleVertices,
@@ -9,10 +10,12 @@ import {
   getTankSpeedScale,
   getTankTurnRate,
   polygonCentroid,
+  sanitizeTankCustomization,
   stepTankDriveVelocity,
   TANK_CONFIG,
   TANK_DEFAULT_SPEED,
   TANK_MAPS,
+  TANK_MAX_STAGE_QUEUE,
   TEAM_COLORS,
   type EntityState,
   type GameEvent,
@@ -22,8 +25,11 @@ import {
   type PlayerMatchStats,
   type RoomPhase,
   type RoomSettings,
+  type TankCustomization,
   type TankDriftPreset,
   type TankMapDef,
+  type TankMapId,
+  type TankStageMode,
   type Vec2,
 } from '@action24/shared';
 import type { IGameMode } from './IGameMode.js';
@@ -75,6 +81,7 @@ interface TankState {
   body: Matter.Body;
   bodyInWorld: boolean;
   color: string;
+  tankCustomization: TankCustomization;
   angle: number;
   alive: boolean;
   reloadRemainingMs: number;
@@ -268,6 +275,12 @@ function testCircleVsWall(
 export class TankMode implements IGameMode {
   private engine!: Matter.Engine;
   private mapDef: TankMapDef = TANK_MAPS.rocks;
+  private stageMode: TankStageMode = 'single';
+  private defaultMapId: TankMapId = 'rocks';
+  private stageQueue: TankMapId[] = [];
+  private randomBag: TankMapId[] = [];
+  private roundNumber = 1;
+  private plannedNextMapId: TankMapId | undefined = undefined;
   private teamMode = false;
   private winScore: number = TANK_CONFIG.defaultWinScore;
   private reloadDurationMs: number = TANK_CONFIG.reloadDurationMs;
@@ -290,11 +303,76 @@ export class TankMode implements IGameMode {
   private lastEvents: GameEvent[] = [];
   private winnerText: string | undefined;
 
+  private drawNextRandomMap(avoidMapId?: TankMapId): TankMapId {
+    if (this.randomBag.length === 0) {
+      this.randomBag = [...ALL_TANK_MAP_IDS];
+      for (let i = this.randomBag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [this.randomBag[i], this.randomBag[j]] = [this.randomBag[j], this.randomBag[i]];
+      }
+    }
+
+    if (avoidMapId && this.randomBag[this.randomBag.length - 1] === avoidMapId) {
+      const altIdx = this.randomBag.findIndex((id) => id !== avoidMapId);
+      if (altIdx >= 0) {
+        const lastIdx = this.randomBag.length - 1;
+        [this.randomBag[altIdx], this.randomBag[lastIdx]] = [
+          this.randomBag[lastIdx],
+          this.randomBag[altIdx],
+        ];
+      } else {
+        const fresh = [...ALL_TANK_MAP_IDS];
+        for (let i = fresh.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [fresh[i], fresh[j]] = [fresh[j], fresh[i]];
+        }
+        const pickedIdx = fresh.findIndex((id) => id !== avoidMapId);
+        if (pickedIdx >= 0) {
+          const picked = fresh.splice(pickedIdx, 1)[0];
+          this.randomBag = fresh;
+          return picked;
+        }
+      }
+    }
+
+    return this.randomBag.pop() ?? this.defaultMapId;
+  }
+
+  private pickMapForRound(roundNum: number, currentMapId?: TankMapId): TankMapId {
+    if (this.stageMode === 'playlist') {
+      return this.stageQueue.length > 0
+        ? this.stageQueue[(roundNum - 1) % this.stageQueue.length]
+        : this.defaultMapId;
+    }
+    if (this.stageMode === 'random') {
+      return this.drawNextRandomMap(currentMapId);
+    }
+    return this.defaultMapId;
+  }
+
   init(players: PlayerInfo[], settings: RoomSettings = DEFAULT_ROOM_SETTINGS): void {
     this.destroy();
 
     const resolved: RoomSettings = { ...DEFAULT_ROOM_SETTINGS, ...settings };
-    this.mapDef = TANK_MAPS[resolved.tankMap] ?? TANK_MAPS.rocks;
+    this.defaultMapId = Object.prototype.hasOwnProperty.call(TANK_MAPS, resolved.tankMap)
+      ? resolved.tankMap
+      : 'rocks';
+    this.stageMode =
+      resolved.tankStageMode === 'single' ||
+      resolved.tankStageMode === 'playlist' ||
+      resolved.tankStageMode === 'random'
+        ? resolved.tankStageMode
+        : 'single';
+    const rawQueue = Array.isArray(resolved.tankStageQueue) ? resolved.tankStageQueue : [];
+    this.stageQueue = rawQueue
+      .filter((id): id is TankMapId => Object.prototype.hasOwnProperty.call(TANK_MAPS, id))
+      .slice(0, TANK_MAX_STAGE_QUEUE);
+    this.randomBag = [];
+    this.roundNumber = 1;
+    this.plannedNextMapId = undefined;
+
+    const round1Map = this.pickMapForRound(1);
+    this.mapDef = TANK_MAPS[round1Map] ?? TANK_MAPS.rocks;
     this.teamMode = Boolean(resolved.tankTeamMode);
     this.winScore = Math.max(1, resolved.tankWinScore ?? TANK_CONFIG.defaultWinScore);
     this.reloadDurationMs = Math.max(250, resolved.tankReloadMs ?? TANK_CONFIG.reloadDurationMs);
@@ -594,6 +672,7 @@ export class TankMode implements IGameMode {
         body,
         bodyInWorld: true,
         color,
+        tankCustomization: sanitizeTankCustomization(player.tankCustomization),
         angle: spawn.angle,
         alive: true,
         reloadRemainingMs: 0,
@@ -617,12 +696,31 @@ export class TankMode implements IGameMode {
     this.bullets = [];
     this.roundBanner = undefined;
     this.pendingRoundCheckMs = null;
+    this.roundNumber += 1;
 
-    this.rotatorCtrl?.destroy();
-    this.rotatorCtrl = new RotatingObstacleController(
-      this.mapDef.rotators ?? [],
-      this.engine.world
-    );
+    const prevMapId = this.mapDef.id;
+    const nextMapId =
+      this.plannedNextMapId ?? this.pickMapForRound(this.roundNumber, this.mapDef.id);
+    this.plannedNextMapId = undefined;
+
+    if (nextMapId !== this.mapDef.id) {
+      for (const body of this.wallBodies) {
+        Matter.Composite.remove(this.engine.world, body);
+      }
+      this.wallBodies = [];
+      this.walls = [];
+      this.lastSpawnIndices.clear();
+      this.mapDef = TANK_MAPS[nextMapId] ?? TANK_MAPS.rocks;
+      this.buildArenaWalls();
+    }
+
+    if (this.mapDef.id !== prevMapId || !this.rotatorCtrl) {
+      this.rotatorCtrl?.destroy();
+      this.rotatorCtrl = new RotatingObstacleController(
+        this.mapDef.rotators ?? [],
+        this.engine.world
+      );
+    }
     this.shortcutCtrl?.destroy();
     this.shortcutCtrl = new ShortcutGateController(
       this.mapDef.shortcutGates ?? [],
@@ -743,6 +841,7 @@ export class TankMode implements IGameMode {
         this.stepEvents.push({ type: 'roundEnd' });
       }
 
+      this.plannedNextMapId = this.pickMapForRound(this.roundNumber + 1, this.mapDef.id);
       this.roundPauseTimerMs = TANK_CONFIG.roundEndPauseMs;
       return;
     }
@@ -766,6 +865,7 @@ export class TankMode implements IGameMode {
       this.stepEvents.push({ type: 'roundEnd' });
     }
 
+    this.plannedNextMapId = this.pickMapForRound(this.roundNumber + 1, this.mapDef.id);
     this.roundPauseTimerMs = TANK_CONFIG.roundEndPauseMs;
   }
 
@@ -866,10 +966,10 @@ export class TankMode implements IGameMode {
     const dot = b.vx * nx + b.vy * ny;
     if (dot >= 0) return 'ignore';
 
-    // Ignore duplicate seam hit within 15ms of a bounce (prevents miter seams from double-counting)
+    // Ignore duplicate seam hit within 36ms of a bounce (prevents miter/90-degree V-pocket seams from double-counting)
     if (b.seamDebounceMs <= 0) {
       b.bounces += 1;
-      b.seamDebounceMs = 15;
+      b.seamDebounceMs = 36;
     }
 
     if (b.bounces > b.maxBounces) {
@@ -1012,6 +1112,14 @@ export class TankMode implements IGameMode {
     return this.bullets;
   }
 
+  getWallBodyCountDebug(): number {
+    return this.wallBodies.length;
+  }
+
+  getWorldBodyCountDebug(): number {
+    return this.engine ? Matter.Composite.allBodies(this.engine.world).length : 0;
+  }
+
   getTankDebug(playerId: string): { x: number; y: number; angle: number; alive: boolean } | undefined {
     const t = this.tanks.get(playerId);
     if (!t) return undefined;
@@ -1035,6 +1143,10 @@ export class TankMode implements IGameMode {
     Matter.Body.setPosition(t.body, { x, y });
     Matter.Body.setVelocity(t.body, { x: 0, y: 0 });
     Matter.Body.setAngle(t.body, t.angle);
+  }
+
+  stepCountdown(dtMs: number): void {
+    this.rotatorCtrl?.step(dtMs / 1000, [], TANK_CONFIG.radius);
   }
 
   step(dtMs: number): GameEvent[] {
@@ -1212,6 +1324,7 @@ export class TankMode implements IGameMode {
         hp: tank.alive ? 1 : 0,
         reloadPct,
         lastInputSeq: tank.lastProcessedSeq,
+        tankCustomization: tank.tankCustomization,
       });
     }
 
@@ -1246,6 +1359,14 @@ export class TankMode implements IGameMode {
       ...(this.teamMode ? { teamScores: [this.teamScores[0], this.teamScores[1]] } : {}),
       winnerText: this.winnerText,
       roundBanner: this.roundBanner,
+      roundNumber: this.roundNumber,
+      nextMapId:
+        this.roundBanner &&
+        !this.winnerText &&
+        this.plannedNextMapId &&
+        this.plannedNextMapId !== this.mapDef.id
+          ? this.plannedNextMapId
+          : undefined,
       mapId: this.mapDef.id,
       tankMapState: {
         mapId: this.mapDef.id,
@@ -1283,5 +1404,8 @@ export class TankMode implements IGameMode {
     this.tanks.clear();
     this.lastSpawnIndices.clear();
     this.bullets = [];
+    this.randomBag = [];
+    this.plannedNextMapId = undefined;
+    this.roundNumber = 1;
   }
 }

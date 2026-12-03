@@ -4,8 +4,10 @@ import {
   MIN_PLAYERS,
   PLAYER_COLORS,
   RACE_TRACKS,
+  sanitizeTankCustomization,
   SOCKET_EVENTS,
   TANK_MAPS,
+  TANK_MAX_STAGE_QUEUE,
   TANK_SPEED_OPTIONS,
   type ChatMessage,
   type GameModeId,
@@ -16,10 +18,13 @@ import {
   type RoomSettings,
   type RoomState,
   type SoccerGoalSize,
+  type TankCustomization,
   type TankDriftPreset,
   type TankEmoteId,
+  type TankMapId,
   type TankReloadMs,
   type TankSpeedMultiplier,
+  type TankStageMode,
   type VoicePeerState,
   type VoiceSignalPayload,
 } from '@action24/shared';
@@ -32,11 +37,19 @@ const VALID_HANDLING = new Set<RaceHandlingPreset>(['formula', 'balanced', 'rall
 const VALID_RELOAD_MS = new Set<TankReloadMs>([2000, 4000, 5000]);
 const VALID_SOCCER_GOAL_SIZES = new Set<SoccerGoalSize>(['big', 'small']);
 const VALID_TANK_DRIFT = new Set<TankDriftPreset>(['tight', 'classic', 'drift']);
+const VALID_TANK_STAGE_MODES = new Set<TankStageMode>(['single', 'playlist', 'random']);
 const VALID_EMOTES = new Set<TankEmoteId>(['spin', 'hop', 'wave', 'salute']);
 const VALID_VOICE_SIGNAL_TYPES = new Set<VoiceSignalPayload['type']>(['offer', 'answer', 'ice']);
 const EMOTE_COOLDOWN_MS = 1000;
 const CHAT_COOLDOWN_MS = 900;
 const CHAT_MAX_LENGTH = 80;
+
+const BOT_TANK_CUSTOMIZATIONS: readonly TankCustomization[] = [
+  { hull: 'heavy', turret: 'twin', pattern: 'stripes', accent: 'gold' },
+  { hull: 'sleek', turret: 'sniper', pattern: 'chevron', accent: 'cyan' },
+  { hull: 'compact', turret: 'hex', pattern: 'camo', accent: 'lime' },
+  { hull: 'standard', turret: 'classic', pattern: 'solid', accent: 'white' },
+];
 
 interface RoomRecord {
   code: string;
@@ -89,7 +102,12 @@ export class RoomManager {
     return this.rooms.size;
   }
 
-  createRoom(socketId: string, name: string, preferredColor?: string): void {
+  createRoom(
+    socketId: string,
+    name: string,
+    preferredColor?: string,
+    preferredCustomization?: Partial<TankCustomization>
+  ): void {
     if (this.socketToRoom.has(socketId)) {
       this.handleDisconnect(socketId);
     }
@@ -105,6 +123,7 @@ export class RoomManager {
       ready: true,
       score: 0,
       connected: true,
+      tankCustomization: sanitizeTankCustomization(preferredCustomization),
     };
 
     const room: RoomRecord = {
@@ -112,7 +131,10 @@ export class RoomManager {
       hostId: socketId,
       mode: 'tank',
       phase: 'lobby',
-      settings: { ...DEFAULT_ROOM_SETTINGS },
+      settings: {
+        ...DEFAULT_ROOM_SETTINGS,
+        tankStageQueue: [...DEFAULT_ROOM_SETTINGS.tankStageQueue],
+      },
       players: [hostPlayer],
       loop: null,
       voicePeers: new Map(),
@@ -126,7 +148,13 @@ export class RoomManager {
     this.emitRoomState(room);
   }
 
-  joinRoom(socketId: string, code: string, name: string, preferredColor?: string): void {
+  joinRoom(
+    socketId: string,
+    code: string,
+    name: string,
+    preferredColor?: string,
+    preferredCustomization?: Partial<TankCustomization>
+  ): void {
     const normalizedCode = (code ?? '').trim().toUpperCase();
     const room = this.rooms.get(normalizedCode);
 
@@ -189,6 +217,7 @@ export class RoomManager {
       ready: false,
       score: 0,
       connected: true,
+      tankCustomization: sanitizeTankCustomization(preferredCustomization),
     };
 
     room.players.push(player);
@@ -265,6 +294,26 @@ export class RoomManager {
     this.emitRoomState(room);
   }
 
+  selectTankCustomization(socketId: string, partial: Partial<TankCustomization>): void {
+    const room = this.getRoomForSocket(socketId);
+    if (!room) return;
+
+    if (room.phase !== 'lobby') {
+      this.emitError(socketId, 'Cannot customize tank while a match is running.');
+      return;
+    }
+
+    const player = room.players.find((p) => p.id === socketId);
+    if (!player) return;
+
+    const merged = {
+      ...(player.tankCustomization ?? {}),
+      ...(partial && typeof partial === 'object' ? partial : {}),
+    };
+    player.tankCustomization = sanitizeTankCustomization(merged);
+    this.emitRoomState(room);
+  }
+
   updateSettings(socketId: string, partial: Partial<RoomSettings>): void {
     const room = this.getRoomForSocket(socketId);
     if (!room) return;
@@ -281,13 +330,31 @@ export class RoomManager {
 
     if (!partial || typeof partial !== 'object') return;
 
-    const next: RoomSettings = { ...room.settings };
+    const next: RoomSettings = {
+      ...room.settings,
+      tankStageQueue: [...room.settings.tankStageQueue],
+    };
 
     if (
       typeof partial.tankMap === 'string' &&
       Object.prototype.hasOwnProperty.call(TANK_MAPS, partial.tankMap)
     ) {
       next.tankMap = partial.tankMap;
+    }
+    if (
+      typeof partial.tankStageMode === 'string' &&
+      VALID_TANK_STAGE_MODES.has(partial.tankStageMode as TankStageMode)
+    ) {
+      next.tankStageMode = partial.tankStageMode as TankStageMode;
+    }
+    if (Array.isArray(partial.tankStageQueue)) {
+      const validQueue = partial.tankStageQueue
+        .filter(
+          (id): id is TankMapId =>
+            typeof id === 'string' && Object.prototype.hasOwnProperty.call(TANK_MAPS, id)
+        )
+        .slice(0, TANK_MAX_STAGE_QUEUE);
+      next.tankStageQueue = validQueue.length > 0 ? validQueue : [next.tankMap];
     }
     if (typeof partial.tankTeamMode === 'boolean') {
       next.tankTeamMode = partial.tankTeamMode;
@@ -389,6 +456,7 @@ export class RoomManager {
       : PLAYER_COLORS[slot];
 
     this.botSeq += 1;
+    const botPreset = BOT_TANK_CUSTOMIZATIONS[slot % BOT_TANK_CUSTOMIZATIONS.length];
     const bot: PlayerInfo = {
       id: `bot-${slot}-${this.botSeq}-${Date.now()}`,
       name: `Bot ${slot + 1}`,
@@ -399,6 +467,7 @@ export class RoomManager {
       score: 0,
       connected: true,
       isBot: true,
+      tankCustomization: { ...botPreset },
     };
 
     room.players.push(bot);
@@ -442,7 +511,16 @@ export class RoomManager {
 
     room.loop?.destroy();
     room.phase = 'countdown';
-    room.loop = new GameLoop(this.io, room.code, room.mode, room.players, { ...room.settings }, {
+    room.loop = new GameLoop(
+      this.io,
+      room.code,
+      room.mode,
+      room.players,
+      {
+        ...room.settings,
+        tankStageQueue: [...room.settings.tankStageQueue],
+      },
+      {
       onPhaseChange: (phase) => {
         room.phase = phase;
         this.emitRoomState(room);
@@ -667,8 +745,14 @@ export class RoomManager {
       hostId: room.hostId,
       mode: room.mode,
       phase: room.phase,
-      settings: { ...room.settings },
-      players: room.players.map((p) => ({ ...p })),
+      settings: {
+        ...room.settings,
+        tankStageQueue: [...room.settings.tankStageQueue],
+      },
+      players: room.players.map((p) => ({
+        ...p,
+        ...(p.tankCustomization ? { tankCustomization: { ...p.tankCustomization } } : {}),
+      })),
     };
   }
 

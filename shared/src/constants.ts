@@ -18,6 +18,16 @@ export const PLAYER_COLORS = [
   '#DB2777', // Berry Rose
   '#0284C7', // Sky Steel
   '#94A3B8', // Titanium Silver
+  '#1E293B', // Midnight Obsidian
+  '#F8FAFC', // Arctic White
+  '#84CC16', // Acid Lime
+  '#06B6D4', // Electric Cyan
+  '#4F46E5', // Deep Indigo
+  '#C026D3', // Neon Magenta
+  '#F43F5E', // Coral Punch
+  '#B45309', // Desert Bronze
+  '#4D7C0F', // Military Olive
+  '#7C2D12', // Maroon Rust
 ] as const;
 
 export const PLAYER_COLOR_NAMES: Record<string, string> = {
@@ -31,6 +41,16 @@ export const PLAYER_COLOR_NAMES: Record<string, string> = {
   '#DB2777': 'Rose',
   '#0284C7': 'Sky',
   '#94A3B8': 'Silver',
+  '#1E293B': 'Obsidian',
+  '#F8FAFC': 'Arctic',
+  '#84CC16': 'Lime',
+  '#06B6D4': 'Cyan',
+  '#4F46E5': 'Indigo',
+  '#C026D3': 'Magenta',
+  '#F43F5E': 'Coral',
+  '#B45309': 'Bronze',
+  '#4D7C0F': 'Olive',
+  '#7C2D12': 'Rust',
 };
 
 export const TEAM_COLORS = ['#DC2626', '#2563EB'] as const;
@@ -52,6 +72,77 @@ export type TankMapId =
   | 'hourglass';
 
 export type TankMapTheme = 'desert' | 'slate';
+
+export type TankStageMode = 'single' | 'playlist' | 'random';
+export const TANK_MAX_STAGE_QUEUE = 20;
+export const ALL_TANK_MAP_IDS: readonly TankMapId[] = [
+  'rocks',
+  'big_block',
+  'stony_wood',
+  'fortress',
+  'spiral',
+  'zones',
+  'edgy',
+  'octagon',
+  'prism_pillars',
+  'prism_ring',
+  'x_cutter',
+  'corner_chutes',
+  'slant_alley',
+  'hourglass',
+] as const;
+
+export const TANK_HULL_STYLES = ['standard', 'heavy', 'sleek', 'compact'] as const;
+export type TankHullStyle = (typeof TANK_HULL_STYLES)[number];
+
+export const TANK_TURRET_STYLES = ['classic', 'twin', 'sniper', 'hex'] as const;
+export type TankTurretStyle = (typeof TANK_TURRET_STYLES)[number];
+
+export const TANK_PATTERN_STYLES = ['solid', 'stripes', 'camo', 'chevron'] as const;
+export type TankPatternStyle = (typeof TANK_PATTERN_STYLES)[number];
+
+export const TANK_ACCENT_IDS = ['match', 'gold', 'white', 'obsidian', 'cyan', 'crimson', 'lime'] as const;
+export type TankAccentId = (typeof TANK_ACCENT_IDS)[number];
+
+export const TANK_ACCENT_HEX: Record<Exclude<TankAccentId, 'match'>, string> = {
+  gold: '#FACC15',
+  white: '#F8FAFC',
+  obsidian: '#18181B',
+  cyan: '#22D3EE',
+  crimson: '#F43F5E',
+  lime: '#A3E635',
+};
+
+export interface TankCustomization {
+  hull: TankHullStyle;
+  turret: TankTurretStyle;
+  pattern: TankPatternStyle;
+  accent: TankAccentId;
+}
+
+export const DEFAULT_TANK_CUSTOMIZATION: TankCustomization = {
+  hull: 'standard',
+  turret: 'classic',
+  pattern: 'solid',
+  accent: 'match',
+};
+
+export function sanitizeTankCustomization(raw: unknown): TankCustomization {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const hull = (TANK_HULL_STYLES as readonly string[]).includes(obj.hull as string)
+    ? (obj.hull as TankHullStyle)
+    : DEFAULT_TANK_CUSTOMIZATION.hull;
+  const turret = (TANK_TURRET_STYLES as readonly string[]).includes(obj.turret as string)
+    ? (obj.turret as TankTurretStyle)
+    : DEFAULT_TANK_CUSTOMIZATION.turret;
+  const pattern = (TANK_PATTERN_STYLES as readonly string[]).includes(obj.pattern as string)
+    ? (obj.pattern as TankPatternStyle)
+    : DEFAULT_TANK_CUSTOMIZATION.pattern;
+  const accent = (TANK_ACCENT_IDS as readonly string[]).includes(obj.accent as string)
+    ? (obj.accent as TankAccentId)
+    : DEFAULT_TANK_CUSTOMIZATION.accent;
+  return { hull, turret, pattern, accent };
+}
 
 export type TankReloadMs = 2000 | 4000 | 5000;
 export const TANK_SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
@@ -103,6 +194,8 @@ export const SOCCER_GOAL_HEIGHTS: Record<SoccerGoalSize, number> = {
 
 export interface RoomSettings {
   tankMap: TankMapId;
+  tankStageMode: TankStageMode;
+  tankStageQueue: TankMapId[];
   tankTeamMode: boolean;
   tankWinScore: number;
   tankReloadMs: TankReloadMs;
@@ -117,6 +210,8 @@ export interface RoomSettings {
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   tankMap: 'rocks',
+  tankStageMode: 'single',
+  tankStageQueue: ['rocks', 'corner_chutes', 'slant_alley'],
   tankTeamMode: false,
   tankWinScore: 7,
   tankReloadMs: 4000,
