@@ -221,6 +221,10 @@ export class GameServerDO extends DurableObject<Env> {
         this.roomManager.addBot(socketId);
         break;
       }
+      case SOCKET_EVENTS.ROOM_KICK_PLAYER: {
+        this.roomManager.kickPlayer(socketId, payload?.playerId as string ?? '');
+        break;
+      }
       case SOCKET_EVENTS.ROOM_START: {
         this.roomManager.startGame(socketId);
         break;

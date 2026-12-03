@@ -5,6 +5,7 @@ import {
   DEFAULT_ROOM_SETTINGS,
   PHYSICS_TICK_HZ,
   PHYSICS_TICK_MS,
+  MIN_PLAYERS,
   RACE_TRACKS,
   SOCCER_CONFIG,
   SOCCER_GOAL_HEIGHTS,
@@ -173,6 +174,33 @@ export class GameLoop {
           ? input.flickSeq
           : undefined,
     });
+  }
+
+  removePlayer(playerId: string): void {
+    if (this.destroyed) return;
+    const index = this.players.findIndex((player) => player.id === playerId);
+    if (index < 0) return;
+    this.players.splice(index, 1);
+    this.botFlickSeq.delete(playerId);
+    this.botFlickTimer.delete(playerId);
+    this.mode.removePlayer(playerId);
+
+    const remaining = this.players.filter((player) => player.isBot || player.connected);
+    if (remaining.length >= MIN_PLAYERS) return;
+
+    this.phase = 'gameover';
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    const winnerText =
+      remaining.length === 1 ? `${remaining[0].name} Wins!` : 'Match ended.';
+    this.broadcastTick += 1;
+    const finalSnapshot = this.buildSnapshot([], winnerText);
+    this.pendingEvents = [];
+    this.lastSnapshot = finalSnapshot;
+    this.io.to(this.roomCode).emit(SOCKET_EVENTS.GAME_SNAPSHOT, finalSnapshot);
+    this.callbacks.onGameOver?.(finalSnapshot.scores, winnerText);
   }
 
   destroy(): void {

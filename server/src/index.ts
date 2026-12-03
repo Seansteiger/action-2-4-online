@@ -86,6 +86,10 @@ io.on('connection', (socket) => {
     roomManager.addBot(socket.id);
   });
 
+  socket.on(SOCKET_EVENTS.ROOM_KICK_PLAYER, (payload) => {
+    roomManager.kickPlayer(socket.id, payload?.playerId ?? '');
+  });
+
   socket.on(SOCKET_EVENTS.ROOM_START, () => {
     roomManager.startGame(socket.id);
   });

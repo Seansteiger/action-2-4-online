@@ -360,7 +360,16 @@ export class SoccerMode implements IGameMode {
           power: flickPower,
         };
       }
+
     }
+  }
+
+  removePlayer(playerId: string): void {
+    const player = this.players.get(playerId);
+    if (!player) return;
+    Matter.Composite.remove(this.engine.world, player.body);
+    this.bodyToPlayer.delete(player.body.id);
+    this.players.delete(playerId);
   }
 
   private executeFlick(p: SoccerPlayerState, angle: number, rawPower: number): void {

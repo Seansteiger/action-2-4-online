@@ -54,6 +54,7 @@ export class SocketClient {
   private roomLeaveListeners = new Set<() => void>();
   private snapshotListeners = new Set<(snapshot: GameSnapshot) => void>();
   private errorListeners = new Set<(message: string) => void>();
+  private kickedListeners = new Set<(reason: string) => void>();
   private connectionListeners = new Set<(connected: boolean) => void>();
   private emoteListeners = new Set<(ev: TankEmoteEvent) => void>();
   private chatListeners = new Set<(msg: ChatMessage) => void>();
@@ -116,6 +117,10 @@ export class SocketClient {
 
     socket.on(SOCKET_EVENTS.ROOM_ERROR, ({ message }) => {
       this.handleError(message);
+    });
+
+    socket.on(SOCKET_EVENTS.ROOM_KICKED, ({ reason }) => {
+      this.handleKicked(reason);
     });
 
     socket.on(SOCKET_EVENTS.ROOM_EMOTE_EVENT, (ev) => {
@@ -259,6 +264,10 @@ export class SocketClient {
     this.emitEvent(SOCKET_EVENTS.ROOM_ADD_BOT);
   }
 
+  kickPlayer(playerId: string): void {
+    this.emitEvent(SOCKET_EVENTS.ROOM_KICK_PLAYER, { playerId });
+  }
+
   startGame(): void {
     this.emitEvent(SOCKET_EVENTS.ROOM_START);
   }
@@ -385,6 +394,11 @@ export class SocketClient {
           this.handleError(payload?.message ?? 'Unknown server error.');
           break;
         }
+        case SOCKET_EVENTS.ROOM_KICKED: {
+          const payload = msg.d as { reason?: string } | undefined;
+          this.handleKicked(payload?.reason ?? 'You were removed from the room by the host.');
+          break;
+        }
         case SOCKET_EVENTS.ROOM_EMOTE_EVENT:
           this.handleEmoteEvent(msg.d as TankEmoteEvent);
           break;
@@ -485,6 +499,17 @@ export class SocketClient {
     }
   }
 
+  private handleKicked(reason: string): void {
+    this.lastRoomState = null;
+    this.clearSnapshots();
+    for (const cb of this.roomLeaveListeners) {
+      cb();
+    }
+    for (const cb of this.kickedListeners) {
+      cb(reason);
+    }
+  }
+
   private handleEmoteEvent(ev: TankEmoteEvent): void {
     if (!ev) return;
     for (const cb of this.emoteListeners) {
@@ -537,6 +562,13 @@ export class SocketClient {
     this.errorListeners.add(cb);
     return () => {
       this.errorListeners.delete(cb);
+    };
+  }
+
+  onKicked(cb: (reason: string) => void): () => void {
+    this.kickedListeners.add(cb);
+    return () => {
+      this.kickedListeners.delete(cb);
     };
   }
 

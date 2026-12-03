@@ -679,12 +679,7 @@ export function GameCanvas({
               skidMarksRef.current.clear();
             }
 
-            if (
-              isTickReset ||
-              hasRoundEnd ||
-              bannerCleared ||
-              snapshot.phase === 'gameover'
-            ) {
+            if (isTickReset || bannerCleared || snapshot.phase === 'gameover') {
               predictedTankRef.current = null;
               pendingTankInputsRef.current = [];
               lastAckedSeqRef.current = 0;
@@ -775,7 +770,7 @@ export function GameCanvas({
             }
           }
 
-          const isPlaying = snapshot.phase === 'playing' && !snapshot.roundBanner;
+          const isPlaying = snapshot.phase === 'playing';
 
           // Local drift skid audio pulse
           if (snapshot.mode === 'race' && isPlaying && localPlayerIdRef.current) {
@@ -835,9 +830,7 @@ export function GameCanvas({
           const canPredictTank =
             snapshot.mode === 'tank' &&
             snapshot.phase === 'playing' &&
-            !snapshot.roundBanner &&
             activeLatest.phase === 'playing' &&
-            !activeLatest.roundBanner &&
             Boolean(localId);
 
           const clearTankPrediction = () => {

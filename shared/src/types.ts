@@ -40,7 +40,7 @@ export interface PlayerInput {
 export interface PlayerInfo {
   id: string;
   name: string;
-  slot: 0 | 1 | 2 | 3;
+  slot: 0 | 1 | 2 | 3 | 4 | 5;
   color: string;
   team: 0 | 1;
   ready: boolean;
@@ -237,6 +237,8 @@ export const SOCKET_EVENTS = {
   ROOM_UPDATE_SETTINGS: 'room:updateSettings',
   ROOM_TOGGLE_READY: 'room:toggleReady',
   ROOM_ADD_BOT: 'room:addBot',
+  ROOM_KICK_PLAYER: 'room:kickPlayer',
+  ROOM_KICKED: 'room:kicked',
   ROOM_START: 'room:start',
   ROOM_REMATCH: 'room:rematch',
   PLAYER_INPUT: 'player:input',
@@ -275,6 +277,7 @@ export interface ClientToServerEvents {
   'room:updateSettings': (payload: Partial<RoomSettings>) => void;
   'room:toggleReady': () => void;
   'room:addBot': () => void;
+  [SOCKET_EVENTS.ROOM_KICK_PLAYER]: (payload: { playerId: string }) => void;
   'room:start': () => void;
   'room:rematch': () => void;
   'player:input': (input: PlayerInput) => void;
@@ -289,6 +292,7 @@ export interface ServerToClientEvents {
   'room:state': (state: RoomState) => void;
   'game:snapshot': (snapshot: GameSnapshot) => void;
   'room:error': (payload: { message: string }) => void;
+  [SOCKET_EVENTS.ROOM_KICKED]: (payload: { reason: string }) => void;
   [SOCKET_EVENTS.ROOM_EMOTE_EVENT]: (payload: TankEmoteEvent) => void;
   [SOCKET_EVENTS.ROOM_CHAT_MESSAGE]: (payload: ChatMessage) => void;
   [SOCKET_EVENTS.VOICE_PEERS]: (payload: { peers: VoicePeerState[] }) => void;

@@ -50,6 +50,7 @@ export interface MobileControlsProps {
   isCustomizing?: boolean;
   previewMode?: boolean;
   paused?: boolean;
+  fireDisabled?: boolean;
   canEmote?: boolean;
   onTriggerEmote?: (emote: TankEmoteId) => void;
   onCloseCustomize?: () => void;
@@ -534,6 +535,7 @@ export function MobileControls({
   isCustomizing = false,
   previewMode = false,
   paused = false,
+  fireDisabled = false,
   canEmote = false,
   onTriggerEmote,
   onCloseCustomize,
@@ -974,11 +976,11 @@ export function MobileControls({
   // --- Action Button Callbacks ---
   const handleFireChange = useCallback(
     (active: boolean) => {
-      if (customizing || paused) return;
+      if (customizing || paused || fireDisabled) return;
       setTankFire(active);
       inputManager.setVirtualAction(active);
     },
-    [customizing, paused]
+    [customizing, paused, fireDisabled]
   );
 
   const handleRaceBoostChange = useCallback(
@@ -1639,7 +1641,7 @@ export function MobileControls({
               ariaLabel="Fire Cannon"
               pressed={tankFire}
               onPressChange={handleFireChange}
-              disabled={customizing || paused}
+              disabled={customizing || paused || fireDisabled}
               accentColor={playerColor}
               styleTokens={tokens}
               variant="shoot"

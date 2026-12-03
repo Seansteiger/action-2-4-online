@@ -558,7 +558,7 @@ export function HudOverlay({
       )}
 
       {countdownDisplay === null && snapshot?.roundBanner && phase !== 'gameover' && (
-        <div className="pointer-events-none fixed inset-0 flex items-center justify-center px-4">
+        <div className="pointer-events-none fixed inset-x-0 top-[18%] flex justify-center px-4">
           <div
             key={snapshot.roundBanner}
             className="animate-banner-pop rounded-[16px] border border-[#3A3631] bg-[#181715]/90 px-6 py-3.5 text-center"

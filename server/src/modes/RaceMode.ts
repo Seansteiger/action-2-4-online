@@ -170,8 +170,10 @@ export class RaceMode implements IGameMode {
     const gridDefs: ReadonlyArray<{ sampleIdx: number; lateral: number }> = [
       { sampleIdx: count - 2, lateral: -22 },
       { sampleIdx: count - 2, lateral: 22 },
-      { sampleIdx: count - 4, lateral: -22 },
-      { sampleIdx: count - 4, lateral: 22 },
+      { sampleIdx: count - 12, lateral: -22 },
+      { sampleIdx: count - 12, lateral: 22 },
+      { sampleIdx: count - 22, lateral: -22 },
+      { sampleIdx: count - 22, lateral: 22 },
     ];
 
     for (const player of players) {
@@ -248,6 +250,14 @@ export class RaceMode implements IGameMode {
       moveY: clampInput(input.moveY),
       action: Boolean(input.action),
     };
+  }
+
+  removePlayer(playerId: string): void {
+    const car = this.cars.get(playerId);
+    if (!car) return;
+    Matter.Composite.remove(this.engine.world, car.body);
+    this.bodyToCar.delete(car.body.id);
+    this.cars.delete(playerId);
   }
 
   private checkCheckpoints(car: CarState): void {

@@ -38,7 +38,10 @@ export default function App() {
   const [canSkipVictory, setCanSkipVictory] = useState<boolean>(false);
   const [voiceState, setVoiceState] = useState<VoiceUiState>(() => voiceChatManager.getState());
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [lobbyChatMessages, setLobbyChatMessages] = useState<ChatMessage[]>([]);
   const chatTimersRef = useRef<Map<string, number>>(new Map());
+  const roomPhaseRef = useRef<RoomPhase>('lobby');
+  const roomCodeRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<RoomPhase | undefined>(undefined);
   const isPortraitMobile = useIsPortraitMobile();
 
@@ -64,6 +67,11 @@ export default function App() {
 
     const unsubRoom = socketClient.onRoomState((nextRoom) => {
       setRoom(nextRoom);
+      if (roomCodeRef.current !== nextRoom.code) {
+        roomCodeRef.current = nextRoom.code;
+        setLobbyChatMessages([]);
+      }
+      roomPhaseRef.current = nextRoom.phase;
       setLocalPlayerId(socketClient.getSocketId());
       setError(null);
       if (nextRoom.phase === 'lobby') {
@@ -77,8 +85,11 @@ export default function App() {
       voiceChatManager.leave();
       clearChatMessages();
       setRoom(null);
+      roomCodeRef.current = null;
+      roomPhaseRef.current = 'lobby';
       setSnapshot(null);
       setError(null);
+      setLobbyChatMessages([]);
       setIsSettingsOpen(false);
       setIsCustomizingControls(false);
       setShowVictoryModal(false);
@@ -97,9 +108,17 @@ export default function App() {
       setError(message);
     });
 
+    const unsubKicked = socketClient.onKicked((reason) => {
+      setError(reason);
+    });
+
     const unsubVoice = voiceChatManager.subscribe(setVoiceState);
 
     const unsubChat = socketClient.onChat((msg) => {
+      if (roomPhaseRef.current === 'lobby') {
+        setLobbyChatMessages((prev) => [...prev.filter((item) => item.id !== msg.id), msg].slice(-40));
+        return;
+      }
       setChatMessages((prev) => [...prev.filter((item) => item.id !== msg.id).slice(-3), msg]);
       const existingTimer = chatTimersRef.current.get(msg.id);
       if (existingTimer !== undefined) {
@@ -125,6 +144,7 @@ export default function App() {
       unsubLeave();
       unsubSnap();
       unsubError();
+      unsubKicked();
       unsubVoice();
       unsubChat();
       clearChatMessages();
@@ -249,8 +269,11 @@ export default function App() {
     inputManager.stop();
     voiceChatManager.leave();
     clearChatMessages();
+    setLobbyChatMessages([]);
     socketClient.leaveRoom();
     setRoom(null);
+    roomCodeRef.current = null;
+    roomPhaseRef.current = 'lobby';
     setSnapshot(null);
     setError(null);
     setIsSettingsOpen(false);
@@ -260,7 +283,7 @@ export default function App() {
   }, [clearChatMessages]);
 
   const handleJoinVoice = useCallback(() => {
-    void voiceChatManager.join();
+    void voiceChatManager.toggleMic();
   }, []);
 
   const handleLeaveVoice = useCallback(() => {
@@ -268,7 +291,7 @@ export default function App() {
   }, []);
 
   const handleToggleVoiceMute = useCallback(() => {
-    voiceChatManager.toggleMute();
+    void voiceChatManager.toggleMic();
   }, []);
 
   const handleClearVoiceError = useCallback(() => {
@@ -316,6 +339,8 @@ export default function App() {
           onLeaveVoice={handleLeaveVoice}
           onToggleVoiceMute={handleToggleVoiceMute}
           onClearVoiceError={handleClearVoiceError}
+          chatMessages={lobbyChatMessages}
+          onSendChat={handleSendChat}
         />
 
         <SettingsModal
@@ -414,6 +439,7 @@ export default function App() {
           isCustomizing={isCustomizingControls}
           paused={showLandscapeGate}
           canEmote={canEmote}
+          fireDisabled={activeMode === 'tank' && Boolean(snapshot?.roundBanner)}
           onTriggerEmote={handleTriggerEmote}
           onCloseCustomize={handleCloseCustomizeControls}
         />
