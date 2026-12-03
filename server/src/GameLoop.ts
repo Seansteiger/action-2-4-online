@@ -203,6 +203,13 @@ export class GameLoop {
     this.callbacks.onGameOver?.(finalSnapshot.scores, winnerText);
   }
 
+  setPlayerTeam(playerId: string, team: 0 | 1): void {
+    const player = this.players.find((candidate) => candidate.id === playerId);
+    if (player) {
+      player.team = team;
+    }
+  }
+
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;

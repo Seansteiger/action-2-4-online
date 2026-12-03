@@ -668,6 +668,23 @@ function testRoomManagerAddBot(): void {
   console.log('[PASS] RoomManager addBot & settings: bots added immediately, marked ready, room:state broadcast');
 }
 
+function testActiveTeamReassignment(): void {
+  const { io } = createMockServer();
+  const loop = new GameLoop(
+    io,
+    'TEAM_TEST',
+    'tank',
+    makePlayers(3),
+    makeTankSettings({ tankTeamMode: true })
+  );
+  loop.setPlayerTeam('p2', 0);
+  const snapshot = loop.stepHeadlessForTest(1);
+  const player = snapshot?.entities.find((entity) => entity.id === 'p2');
+  assert.equal(player?.team, 0, 'Active mode snapshots must reflect a rebalanced player team');
+  loop.destroy();
+  console.log('[PASS] Active Team Reassignment: running GameLoop reflects post-kick team changes');
+}
+
 function testRaceBarriersAndSpawns(): void {
   const raceIds = Object.keys(RACE_TRACKS) as RaceTrackId[];
   for (const raceTrack of raceIds) {
@@ -2260,6 +2277,7 @@ testSelfBulletKnockback();
 testAllTankMapsAndTracks();
 testLerpAngle();
 testRoomManagerAddBot();
+testActiveTeamReassignment();
 testRaceBarriersAndSpawns();
 testSoccerGoalSizes();
 testTank2v2FriendlyFire();

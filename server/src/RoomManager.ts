@@ -594,6 +594,9 @@ export class RoomManager {
     room.lastEmoteAt.delete(targetPlayerId);
     room.lastChatAt.delete(targetPlayerId);
     this.assignBalancedTeams(room);
+    for (const player of room.players) {
+      room.loop?.setPlayerTeam(player.id, player.team);
+    }
 
     this.emitRoomState(room);
     this.io.to(room.code).emit(SOCKET_EVENTS.VOICE_PEERS, {
