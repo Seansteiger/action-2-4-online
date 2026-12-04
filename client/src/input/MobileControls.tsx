@@ -560,6 +560,7 @@ export function MobileControls({
   const [rotateDir, setRotateDir] = useState<HorizontalPairState>({ left: false, right: false });
   const [driveDir, setDriveDir] = useState<VerticalPairState>({ forward: false, back: false });
   const [tankFire, setTankFire] = useState<boolean>(false);
+  const [gadgetPressed, setGadgetPressed] = useState<boolean>(false);
 
   // Race active state
   const [raceSteer, setRaceSteer] = useState<HorizontalPairState>({ left: false, right: false });
@@ -755,6 +756,13 @@ export function MobileControls({
   useEffect(() => {
     clearAllInputs();
   }, [mode, customizing, paused, clearAllInputs]);
+
+  useEffect(() => {
+    if (!activeGadget || customizing || paused) {
+      setGadgetPressed(false);
+      inputManager.setVirtualGadget(false);
+    }
+  }, [activeGadget, customizing, paused]);
 
   useEffect(() => {
     if (!fireDisabled) return;
@@ -990,6 +998,15 @@ export function MobileControls({
       inputManager.setVirtualAction(active);
     },
     [customizing, paused, fireDisabled]
+  );
+
+  const handleGadgetChange = useCallback(
+    (active: boolean) => {
+      if (active && (!activeGadget || customizing || paused)) return;
+      setGadgetPressed(active);
+      inputManager.setVirtualGadget(active);
+    },
+    [activeGadget, customizing, paused]
   );
 
   const handleRaceBoostChange = useCallback(
@@ -1719,8 +1736,8 @@ export function MobileControls({
             {mode === 'royale' && activeGadget && (
               <TouchActionButton
                 ariaLabel={activeGadget === 'emp_mine' ? 'Deploy EMP mine' : 'Launch decoy flare'}
-                pressed={false}
-                onPressChange={inputManager.setVirtualGadget.bind(inputManager)}
+                pressed={gadgetPressed}
+                onPressChange={handleGadgetChange}
                 disabled={customizing || paused}
                 accentColor="#22D3EE"
                 styleTokens={tokens}

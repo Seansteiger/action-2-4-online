@@ -124,7 +124,7 @@ function drawMinimap(
     ctx.fill();
   }
   const local = snapshot.entities.find((entity) => entity.kind === 'tank' && entity.ownerId === localId);
-  if (local) {
+  if (local && local.hp !== 0) {
     ctx.globalAlpha = 1;
     ctx.fillStyle = '#4ADE80';
     ctx.beginPath();
@@ -225,7 +225,10 @@ export function drawRoyale(
     ctx.fillRect(-strip.width / 2, -strip.height / 2, strip.width, strip.height);
     ctx.fillStyle = '#FDE68A';
     const scroll = (performance.now() * 0.08) % 42;
-    for (let x = -strip.width / 2 + 20 - scroll; x < strip.width / 2 - 20; x += 42) {
+    ctx.beginPath();
+    ctx.rect(-strip.width / 2, -strip.height / 2, strip.width, strip.height);
+    ctx.clip();
+    for (let x = -strip.width / 2 - 42 + scroll; x < strip.width / 2 + 20; x += 42) {
       ctx.beginPath();
       ctx.moveTo(x, -18); ctx.lineTo(x + 18, 0); ctx.lineTo(x, 18);
       ctx.lineWidth = 5; ctx.strokeStyle = '#FFF7C2'; ctx.stroke();
@@ -315,6 +318,7 @@ export function drawRoyale(
   const solidPolys = getSolidPolygons(snapshot);
   for (const entity of snapshot.entities) {
     if (entity.kind === 'tank') {
+      if (entity.hp === 0) continue;
       const ownerId = entity.ownerId ?? entity.id;
       ctx.save();
       if (entity.inBush && ownerId === localPlayerId) ctx.globalAlpha = 0.42;

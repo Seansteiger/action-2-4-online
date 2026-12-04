@@ -1457,6 +1457,12 @@ export function GameCanvas({
 
   useEffect(() => {
     const handleSpectatorKeyDown = (event: KeyboardEvent) => {
+      const activeElement = document.activeElement;
+      if (
+        activeElement?.tagName === 'INPUT' ||
+        activeElement?.tagName === 'TEXTAREA' ||
+        (activeElement instanceof HTMLElement && activeElement.isContentEditable)
+      ) return;
       if (event.repeat) return;
       const direction =
         event.code === 'ArrowLeft' || event.code === 'KeyA'

@@ -2,6 +2,7 @@ import Matter from 'matter-js';
 import {
   DEFAULT_ROOM_SETTINGS,
   getTankBulletSpeed,
+  getTankSpeedScale,
   getTankTurnRate,
   PHYSICS_TICK_HZ,
   ROYALE_CONFIG,
@@ -353,7 +354,15 @@ export class RoyaleMode implements IGameMode {
       this.pulseTimerMs -= dtMs;
       if (this.pulseTimerMs <= 0) {
         this.pulseTimerMs = ROYALE_CONFIG.lateGamePulseIntervalMs;
-        for (const tank of this.tanks.values()) if (tank.alive) this.addPing('pulse', tank.body.position.x, tank.body.position.y);
+        for (const tank of this.tanks.values()) {
+          if (tank.alive) this.addPing(
+            'pulse',
+            tank.body.position.x,
+            tank.body.position.y,
+            undefined,
+            ROYALE_CONFIG.lateGamePulseDurationMs
+          );
+        }
       }
     }
     this.checkWinner();
@@ -416,10 +425,17 @@ export class RoyaleMode implements IGameMode {
         tank.angle += turn * turnRate * dtSec;
       }
       tank.angle = (tank.angle + Math.PI * 4) % (Math.PI * 2);
+      const boostSpeed = onBoost?.boostSpeed ?? 1;
       const drive = stepTankDriveVelocity(tank.driveVx, tank.driveVy, tank.angle, throttle, dtSec,
-        this.speedMultiplier * slow * speedBoost * (inWater ? 0.75 : 1), this.driftPreset);
-      tank.driveVx = drive.vx + (onBoost ? onBoost.dirX * 0.06 : 0);
-      tank.driveVy = drive.vy + (onBoost ? onBoost.dirY * 0.06 : 0);
+        this.speedMultiplier * slow * speedBoost * (inWater ? 0.75 : 1) * boostSpeed, this.driftPreset);
+      tank.driveVx = drive.vx + (onBoost ? onBoost.dirX * 0.45 : 0);
+      tank.driveVy = drive.vy + (onBoost ? onBoost.dirY * 0.45 : 0);
+      const maxBoostSpeed = TANK_CONFIG.forwardSpeed * getTankSpeedScale(this.speedMultiplier) * boostSpeed * 1.15;
+      const boostedSpeed = Math.hypot(tank.driveVx, tank.driveVy);
+      if (boostedSpeed > maxBoostSpeed) {
+        tank.driveVx *= maxBoostSpeed / boostedSpeed;
+        tank.driveVy *= maxBoostSpeed / boostedSpeed;
+      }
       Matter.Body.setVelocity(tank.body, { x: tank.driveVx, y: tank.driveVy });
       const speed = Math.hypot(drive.vx, drive.vy);
       const rotated = Math.abs(Math.atan2(
@@ -557,21 +573,26 @@ export class RoyaleMode implements IGameMode {
           break;
         }
         if (destroyed) break;
-        if (bullet.seamDebounceMs > 0) continue;
-        const wall = solidPolygons.find((polygon) => collideCirclePolygon(bullet.x, bullet.y, 3, polygon));
-        if (wall) {
-          const hit = collideCirclePolygon(bullet.x, bullet.y, 3, wall);
-          if (hit && bullet.bounces < bullet.maxBounces) {
-            const dot = bullet.vx * hit.nx + bullet.vy * hit.ny;
-            bullet.vx -= 2 * dot * hit.nx;
-            bullet.vy -= 2 * dot * hit.ny;
-            bullet.x += hit.nx * (hit.pen + 1);
-            bullet.y += hit.ny * (hit.pen + 1);
-            bullet.bounces++;
-            bullet.segmentDist = 0;
+        for (const polygon of solidPolygons) {
+          const hit = collideCirclePolygon(bullet.x, bullet.y, 3, polygon);
+          if (!hit) continue;
+          bullet.x += hit.nx * (hit.pen + 0.5);
+          bullet.y += hit.ny * (hit.pen + 0.5);
+          const dot = bullet.vx * hit.nx + bullet.vy * hit.ny;
+          if (dot >= 0) continue;
+          if (bullet.seamDebounceMs <= 0) {
+            bullet.bounces += 1;
             bullet.seamDebounceMs = 36;
-            this.events.push({ type: 'bounce', x: bullet.x, y: bullet.y, ownerId: bullet.ownerId });
-          } else destroyed = true;
+          }
+          if (bullet.bounces > bullet.maxBounces) {
+            destroyed = true;
+            this.events.push({ type: 'explosion', x: bullet.x, y: bullet.y, ownerId: bullet.ownerId });
+            break;
+          }
+          bullet.vx -= 2 * dot * hit.nx;
+          bullet.vy -= 2 * dot * hit.ny;
+          bullet.segmentDist = 0;
+          this.events.push({ type: 'bounce', x: bullet.x, y: bullet.y, ownerId: bullet.ownerId });
           break;
         }
       }

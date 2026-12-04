@@ -8,6 +8,7 @@ import {
   collideCirclePolygon,
   DEFAULT_ROOM_SETTINGS,
   ROYALE_CONFIG,
+  ROYALE_BOOST_STRIPS,
   ROYALE_GATES,
   ROYALE_INITIAL_BARRELS,
   ROYALE_INITIAL_CRATES,
@@ -2772,6 +2773,51 @@ function testRoyaleStormAndGear(): void {
   console.log('[PASS] Royale storm and gear: linear zone midpoint, Royale-bound gear sweep, safe-zone cooling, and overheat elimination');
 }
 
+function testRoyaleBulletSeamAndBoost(): void {
+  const bulletTest = makeRoyaleMode();
+  for (const tank of bulletTest.debug.tanks.values()) Matter.Body.setPosition(tank.body, { x: tank.body.position.x, y: 1200 });
+  bulletTest.debug.wallPolys.push(
+    ensureClockwise([{ x: 1050, y: 900 }, { x: 1084, y: 900 }, { x: 1084, y: 1100 }, { x: 1050, y: 1100 }]),
+    ensureClockwise([{ x: 1000, y: 900 }, { x: 1034, y: 900 }, { x: 1034, y: 1100 }, { x: 1000, y: 1100 }])
+  );
+  bulletTest.debug.bullets.push({
+    id: 'seam-wall-tunnel', ownerId: 'p1', x: 1040, y: 1000, vx: 1330, vy: 0,
+    bounces: 0, maxBounces: 3, segmentDist: 0, maxSegmentDist: ROYALE_CONFIG.sniperBulletRange,
+    piercesLeft: 0, ageMs: 0, seamDebounceMs: 0, kind: 'sniper',
+  });
+  bulletTest.debug.stepBullets(36);
+  const bullet = bulletTest.debug.bullets[0];
+  assert.ok(bullet, 'Bullet should remain alive after a debounced seam contact');
+  assert.equal(bullet.bounces, 1, 'Closely spaced wall contacts should count as one bounce');
+  assert.ok(bullet.x > 1037, `Bullet should be pushed out of the adjacent 34px wall (x=${bullet.x})`);
+  assert.ok(bullet.vx > 0, 'Bullet should reflect again when it contacts the adjacent wall during debounce');
+  assert.equal(
+    collideCirclePolygon(bullet.x, bullet.y, 3, bulletTest.debug.wallPolys[1]),
+    null,
+    'Bullet must not tunnel through or remain embedded in the adjacent wall'
+  );
+  bulletTest.mode.destroy();
+
+  const boostTest = makeRoyaleMode();
+  const groundTank = boostTest.debug.tanks.get('p1')!;
+  const boostedTank = boostTest.debug.tanks.get('p2')!;
+  const strip = ROYALE_BOOST_STRIPS[2];
+  Matter.Body.setPosition(groundTank.body, { x: 1800, y: 1800 });
+  Matter.Body.setPosition(boostedTank.body, { x: strip.x, y: strip.y });
+  for (const tank of [groundTank, boostedTank]) {
+    tank.angle = 0;
+    tank.input.moveY = 1;
+    tank.driveVx = 0;
+    tank.driveVy = 0;
+  }
+  boostTest.debug.stepTanks(16);
+  const groundSpeed = Math.hypot(groundTank.driveVx, groundTank.driveVy);
+  const boostSpeed = Math.hypot(boostedTank.driveVx, boostedTank.driveVy);
+  assert.ok(boostSpeed > groundSpeed * 2, `Boost strip should accelerate significantly faster (ground=${groundSpeed}, boost=${boostSpeed})`);
+  boostTest.mode.destroy();
+  console.log('[PASS] Royale bullet seam and boost: close wall collision stays debounced without tunneling, boost pad accelerates');
+}
+
 testTankTreadControls();
 testBulletBounceAndDestroy();
 testReloadTimer();
@@ -2806,4 +2852,5 @@ testRoyaleCombatAndCleanup();
 testRoyaleSniperAndGadgets();
 testRoyaleWorldMechanics();
 testRoyaleStormAndGear();
+testRoyaleBulletSeamAndBoost();
 console.log('ALL VERIFICATION CHECKS PASSED');
