@@ -191,7 +191,7 @@ export default function App() {
       () => {
         setShowVictoryModal(true);
       },
-      activeMode === 'tank' ? 2700 : 950
+      activeMode === 'tank' || activeMode === 'royale' ? 2700 : 950
     );
 
     return () => {

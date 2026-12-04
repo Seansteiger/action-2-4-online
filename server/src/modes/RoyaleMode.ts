@@ -29,6 +29,7 @@ import {
   type GameSnapshot,
   type PlayerInfo,
   type PlayerInput,
+  type PlayerMatchStats,
   type RoomPhase,
   type RoomSettings,
   type RoyaleBarrelState,
@@ -58,6 +59,10 @@ interface RoyaleTank {
   driveVx: number;
   driveVy: number;
   kills: number;
+  shotsFired: number;
+  hits: number;
+  bankKills: number;
+  bodyInWorld: boolean;
   shield: boolean;
   sniper: boolean;
   ricochet: boolean;
@@ -89,6 +94,7 @@ interface RoyaleBullet {
   maxSegmentDist: number;
   piercesLeft: number;
   ageMs: number;
+  seamDebounceMs: number;
   kind: 'normal' | 'sniper' | 'ricochet';
 }
 
@@ -103,6 +109,7 @@ const GATE_CONFIG = {
   concurrentOpen: 1, openingTelegraphMs: 700, openDurationMs: 4500,
   closingWarningMs: 1000, cooldownBetweenCyclesMs: 1800,
 };
+const ROYALE_WORLD_BOUNDS = { width: ROYALE_WIDTH, height: ROYALE_HEIGHT, border: 0 };
 
 function dist(a: Vec2, b: Vec2): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
@@ -118,6 +125,19 @@ function pointInPolygon(x: number, y: number, points: ReadonlyArray<Vec2>): bool
     }
   }
   return inside;
+}
+
+function distanceToSegment(point: Vec2, a: Vec2, b: Vec2): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lengthSq = dx * dx + dy * dy || 1;
+  const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq));
+  return Math.hypot(point.x - a.x - dx * t, point.y - a.y - dy * t);
+}
+
+function polygonClearance(point: Vec2, polygon: ReadonlyArray<Vec2>): number {
+  if (pointInPolygon(point.x, point.y, polygon)) return 0;
+  return Math.min(...polygon.map((vertex, index) => distanceToSegment(point, vertex, polygon[(index + 1) % polygon.length])));
 }
 
 function randomPickup(): RoyalePickupKind {
@@ -146,11 +166,16 @@ export class RoyaleMode implements IGameMode {
     phase: 0, shrinking: false, phaseTimeLeftSec: 28,
   };
   private zoneTimerMs = 28000;
+  private phaseStartX = ROYALE_WIDTH / 2;
+  private phaseStartY = ROYALE_HEIGHT / 2;
+  private phaseStartRadius = 1750;
   private matchTimeMs = 0;
+  private matchPlayerCount = 0;
   private supplyTimerMs = 10000;
   private supplyTelegraph: { id: string; x: number; y: number; remainingMs: number } | null = null;
   private pulseTimerMs = 0;
   private winnerText: string | undefined;
+  private winEventPending = false;
   private killLeaderId: string | null = null;
   private events: GameEvent[] = [];
   private entitySeq = 0;
@@ -182,13 +207,18 @@ export class RoyaleMode implements IGameMode {
     this.killFeed = [];
     this.events = [];
     this.winnerText = undefined;
+    this.winEventPending = false;
     this.matchTimeMs = 0;
+    this.matchPlayerCount = Math.min(players.length, ROYALE_MAX_PLAYERS);
     this.zoneTimerMs = 28000;
     this.zone = {
       currentX: ROYALE_WIDTH / 2, currentY: ROYALE_HEIGHT / 2, currentRadius: 1750,
       nextX: 1550 + Math.random() * 600, nextY: 780 + Math.random() * 640,
       nextRadius: 1350, phase: 0, shrinking: false, phaseTimeLeftSec: 28,
     };
+    this.phaseStartX = this.zone.currentX;
+    this.phaseStartY = this.zone.currentY;
+    this.phaseStartRadius = this.zone.currentRadius;
     const rimWalls = buildRimWallPolygons(ROYALE_RIM_VERTICES);
     this.wallPolys = [...rimWalls, ...ROYALE_OBSTACLES.map((o) => [...o.points])];
     for (const polygon of this.wallPolys) {
@@ -242,7 +272,8 @@ export class RoyaleMode implements IGameMode {
       Matter.Composite.add(this.engine.world, body);
       this.tanks.set(player.id, {
         player, body, angle: spawn.angle, alive: true, input: { ...EMPTY_INPUT }, lastSeq: 0,
-        reloadMs: 0, driveVx: 0, driveVy: 0, kills: 0, shield: false, sniper: false,
+        reloadMs: 0, driveVx: 0, driveVy: 0, kills: 0, shotsFired: 0, hits: 0,
+        bankKills: 0, bodyInWorld: true, shield: false, sniper: false,
         ricochet: false, gadget: null, overheat: 0, empSlowMs: 0, empFreezeMs: 0,
         overdriveMs: 0, killBoostMs: 0, spawnProtectMs: ROYALE_CONFIG.spawnProtectionMs,
         fireRevealMs: 0, sniperRevealMs: 0, stationaryMs: 0, lastGadget: false, inBush: false, spotted: false,
@@ -254,27 +285,42 @@ export class RoyaleMode implements IGameMode {
     const tank = this.tanks.get(playerId);
     if (!tank || !tank.alive || input.seq <= tank.lastSeq) return;
     tank.lastSeq = input.seq;
-    tank.input = { ...input, moveX: Number.isFinite(input.moveX) ? Math.max(-1, Math.min(1, input.moveX)) : 0,
-      moveY: Number.isFinite(input.moveY) ? Math.max(-1, Math.min(1, input.moveY)) : 0 };
+    tank.input = {
+      ...input,
+      moveX: Number.isFinite(input.moveX) ? Math.max(-1, Math.min(1, input.moveX)) : 0,
+      moveY: Number.isFinite(input.moveY) ? Math.max(-1, Math.min(1, input.moveY)) : 0,
+      desiredAngle: Number.isFinite(input.desiredAngle) ? input.desiredAngle : undefined,
+      fireAngle: Number.isFinite(input.fireAngle) ? input.fireAngle : undefined,
+    };
   }
 
   removePlayer(playerId: string): void {
     const tank = this.tanks.get(playerId);
     if (tank) {
-      Matter.Composite.remove(this.engine.world, tank.body);
+      if (tank.bodyInWorld) {
+        Matter.Composite.remove(this.engine.world, tank.body);
+        tank.bodyInWorld = false;
+      }
       this.tanks.delete(playerId);
     }
     this.bullets = this.bullets.filter((bullet) => bullet.ownerId !== playerId);
+    this.checkWinner();
   }
 
   stepCountdown(dtMs: number): void {
-    this.rotators?.step(dtMs / 1000, [], TANK_CONFIG.radius);
-    this.gates?.step(dtMs, [], TANK_CONFIG.radius);
+    this.rotators?.step(dtMs / 1000, [], TANK_CONFIG.radius, ROYALE_WORLD_BOUNDS);
+    this.gates?.step(dtMs, [], TANK_CONFIG.radius, ROYALE_WORLD_BOUNDS);
   }
 
   step(dtMs: number): GameEvent[] {
     this.events = [];
-    if (this.winnerText) return this.events;
+    if (this.winnerText) {
+      if (this.winEventPending) {
+        this.events.push({ type: 'win' });
+        this.winEventPending = false;
+      }
+      return this.events;
+    }
     this.matchTimeMs += dtMs;
     this.advanceZone(dtMs);
     this.stepSupply(dtMs);
@@ -282,8 +328,9 @@ export class RoyaleMode implements IGameMode {
     this.stepTanks(dtMs);
     this.stepBullets(dtMs);
     this.stepMinesAndDecoys(dtMs);
-    this.rotators?.step(dtMs / 1000, [], TANK_CONFIG.radius);
-    this.gates?.step(dtMs, [], TANK_CONFIG.radius);
+    const aliveBodies = [...this.tanks.values()].filter((tank) => tank.alive).map((tank) => tank.body);
+    this.rotators?.step(dtMs / 1000, aliveBodies, TANK_CONFIG.radius, ROYALE_WORLD_BOUNDS);
+    this.gates?.step(dtMs, aliveBodies, TANK_CONFIG.radius, ROYALE_WORLD_BOUNDS);
     Matter.Engine.update(this.engine, dtMs);
     for (const tank of this.tanks.values()) {
       if (tank.alive) {
@@ -309,9 +356,25 @@ export class RoyaleMode implements IGameMode {
         for (const tank of this.tanks.values()) if (tank.alive) this.addPing('pulse', tank.body.position.x, tank.body.position.y);
       }
     }
-    const alive = [...this.tanks.values()].filter((tank) => tank.alive);
-    if (alive.length === 1) this.winnerText = `${alive[0].player.name} — Victory Royale!`;
+    this.checkWinner();
+    if (this.winnerText && this.winEventPending) {
+      this.events.push({ type: 'win' });
+      this.winEventPending = false;
+    }
     return this.events;
+  }
+
+  private checkWinner(): void {
+    if (this.winnerText || this.matchPlayerCount < 2) return;
+    const alive = [...this.tanks.values()].filter((tank) => tank.alive);
+    if (alive.length > 1) return;
+    if (alive.length === 1) {
+      this.winnerText = `${alive[0].player.name} — Victory Royale!`;
+    } else {
+      const leader = [...this.tanks.values()].sort((a, b) => b.kills - a.kills)[0];
+      this.winnerText = leader?.kills ? `${leader.player.name} — Victory Royale!` : 'Draw — No Survivors!';
+    }
+    this.winEventPending = true;
   }
 
   private stepTanks(dtMs: number): void {
@@ -328,6 +391,7 @@ export class RoyaleMode implements IGameMode {
       if (tank.empFreezeMs <= 0) tank.reloadMs = Math.max(0, tank.reloadMs - dtMs);
       const turn = tank.input.moveX;
       const throttle = tank.input.moveY;
+      const angleBeforeTurn = tank.angle;
       const slow = tank.empSlowMs > 0 ? ROYALE_CONFIG.empSlowFactor : 1;
       const speedBoost = tank.overdriveMs > 0 || tank.killBoostMs > 0 ? 1.38 : 1;
       const { x, y } = tank.body.position;
@@ -338,14 +402,33 @@ export class RoyaleMode implements IGameMode {
         const localY = -dx * Math.sin(strip.angle) + dy * Math.cos(strip.angle);
         return Math.abs(localX) <= strip.width / 2 && Math.abs(localY) <= strip.height / 2;
       });
-      tank.angle = (tank.angle + turn * getTankTurnRate(this.speedMultiplier) * slow * dtSec + Math.PI * 4) % (Math.PI * 2);
+      const turnRate = getTankTurnRate(this.speedMultiplier) * slow;
+      if (tank.input.desiredAngle !== undefined) {
+        const difference = Math.atan2(
+          Math.sin(tank.input.desiredAngle - tank.angle),
+          Math.cos(tank.input.desiredAngle - tank.angle)
+        );
+        const maxStep = turnRate * dtSec;
+        tank.angle = Math.abs(difference) <= maxStep
+          ? tank.input.desiredAngle
+          : tank.angle + Math.sign(difference) * maxStep;
+      } else if (Math.abs(turn) > TANK_CONFIG.inputDeadzone) {
+        tank.angle += turn * turnRate * dtSec;
+      }
+      tank.angle = (tank.angle + Math.PI * 4) % (Math.PI * 2);
       const drive = stepTankDriveVelocity(tank.driveVx, tank.driveVy, tank.angle, throttle, dtSec,
         this.speedMultiplier * slow * speedBoost * (inWater ? 0.75 : 1), this.driftPreset);
       tank.driveVx = drive.vx + (onBoost ? onBoost.dirX * 0.06 : 0);
       tank.driveVy = drive.vy + (onBoost ? onBoost.dirY * 0.06 : 0);
       Matter.Body.setVelocity(tank.body, { x: tank.driveVx, y: tank.driveVy });
       const speed = Math.hypot(drive.vx, drive.vy);
-      if (tank.sniper && speed < 0.12 && Math.abs(turn) <= TANK_CONFIG.inputDeadzone && Math.abs(throttle) <= TANK_CONFIG.inputDeadzone) {
+      const rotated = Math.abs(Math.atan2(
+        Math.sin(tank.angle - angleBeforeTurn),
+        Math.cos(tank.angle - angleBeforeTurn)
+      )) > 0.0001;
+      if (tank.sniper && speed < 0.12 && !rotated &&
+          Math.abs(turn) <= TANK_CONFIG.inputDeadzone &&
+          Math.abs(throttle) <= TANK_CONFIG.inputDeadzone) {
         tank.stationaryMs += dtMs;
       } else {
         tank.stationaryMs = 0;
@@ -366,17 +449,37 @@ export class RoyaleMode implements IGameMode {
     tank.reloadMs = this.reloadMs;
     tank.stationaryMs = 0;
     const kind = tank.sniper ? 'sniper' : tank.ricochet ? 'ricochet' : 'normal';
-    const angle = tank.input.fireAngle ?? tank.angle;
+    let angle = tank.angle;
+    if (tank.input.fireAngle !== undefined) {
+      const difference = Math.atan2(
+        Math.sin(tank.input.fireAngle - tank.angle),
+        Math.cos(tank.input.fireAngle - tank.angle)
+      );
+      angle += Math.max(-0.55, Math.min(0.55, difference));
+      tank.angle = (angle + Math.PI * 4) % (Math.PI * 2);
+    }
     const speed = getTankBulletSpeed(this.speedMultiplier) * (kind === 'sniper' ? ROYALE_CONFIG.sniperSpeedMultiplier : 1);
-    const x = tank.body.position.x + Math.cos(angle) * (TANK_CONFIG.radius + 7);
-    const y = tank.body.position.y + Math.sin(angle) * (TANK_CONFIG.radius + 7);
+    let x = tank.body.position.x + Math.cos(angle) * (TANK_CONFIG.radius + 7);
+    let y = tank.body.position.y + Math.sin(angle) * (TANK_CONFIG.radius + 7);
+    const solidPolygons = [
+      ...this.wallPolys,
+      ...(this.rotators?.getActivePolygons() ?? []),
+      ...(this.gates?.getSolidPolygons() ?? []),
+      ...this.cratePolygons(),
+    ];
+    if (solidPolygons.some((polygon) => collideCirclePolygon(x, y, 3, polygon)) ||
+        this.barrels.some((barrel) => Math.hypot(barrel.x - x, barrel.y - y) < barrel.radius + 3)) {
+      x = tank.body.position.x;
+      y = tank.body.position.y;
+    }
+    tank.shotsFired++;
     this.bullets.push({
       id: `royale-bullet-${++this.entitySeq}`, ownerId: tank.player.id, x, y,
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed,
       bounces: 0, maxBounces: kind === 'ricochet' ? 3 : 1,
       segmentDist: 0, maxSegmentDist: kind === 'sniper' ? ROYALE_CONFIG.sniperBulletRange : ROYALE_CONFIG.normalBulletRange,
-      piercesLeft: kind === 'sniper' ? 1 : 0, ageMs: 0, kind,
+      piercesLeft: kind === 'sniper' ? 1 : 0, ageMs: 0, seamDebounceMs: 0, kind,
     });
     if (kind === 'sniper') {
       tank.sniper = false;
@@ -384,6 +487,7 @@ export class RoyaleMode implements IGameMode {
       this.addPing('sniper', tank.body.position.x, tank.body.position.y, tank.player.id, ROYALE_CONFIG.sniperRadarRevealMs);
       this.events.push({ type: 'sniper', x, y, ownerId: tank.player.id });
     } else {
+      if (kind === 'ricochet') tank.ricochet = false;
       tank.fireRevealMs = ROYALE_CONFIG.bushFireRevealMs;
       this.addPing('shot', x, y, tank.player.id, ROYALE_CONFIG.normalShotRadarMs);
       this.events.push({ type: 'shoot', x, y, ownerId: tank.player.id });
@@ -400,6 +504,7 @@ export class RoyaleMode implements IGameMode {
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const bullet = this.bullets[i];
       bullet.ageMs += dtMs;
+      bullet.seamDebounceMs = Math.max(0, bullet.seamDebounceMs - dtMs);
       let destroyed = false;
       for (let sub = 0; sub < substeps && !destroyed; sub++) {
         const stepX = bullet.vx * (dtMs / 1000 / substeps);
@@ -438,16 +543,21 @@ export class RoyaleMode implements IGameMode {
         for (const tank of this.tanks.values()) {
           if (!tank.alive || tank.player.id === bullet.ownerId && bullet.bounces === 0 && bullet.ageMs < 180 || tank.spawnProtectMs > 0) continue;
           if (Math.hypot(bullet.x - tank.body.position.x, bullet.y - tank.body.position.y) > TANK_CONFIG.radius + 6) continue;
-          if (tank.player.id !== bullet.ownerId && tank.shield) {
-            tank.shield = false;
-            this.events.push({ type: 'shield_break', x: tank.body.position.x, y: tank.body.position.y, ownerId: tank.player.id });
-          } else if (tank.player.id !== bullet.ownerId) {
-            this.eliminate(tank, bullet.ownerId);
+          if (tank.player.id !== bullet.ownerId) {
+            const shooter = this.tanks.get(bullet.ownerId);
+            if (shooter) shooter.hits++;
+            if (tank.shield) {
+              tank.shield = false;
+              this.events.push({ type: 'shield_break', x: tank.body.position.x, y: tank.body.position.y, ownerId: tank.player.id });
+            } else {
+              this.eliminate(tank, bullet.ownerId, undefined, bullet);
+            }
           }
           destroyed = true;
           break;
         }
         if (destroyed) break;
+        if (bullet.seamDebounceMs > 0) continue;
         const wall = solidPolygons.find((polygon) => collideCirclePolygon(bullet.x, bullet.y, 3, polygon));
         if (wall) {
           const hit = collideCirclePolygon(bullet.x, bullet.y, 3, wall);
@@ -459,6 +569,7 @@ export class RoyaleMode implements IGameMode {
             bullet.y += hit.ny * (hit.pen + 1);
             bullet.bounces++;
             bullet.segmentDist = 0;
+            bullet.seamDebounceMs = 36;
             this.events.push({ type: 'bounce', x: bullet.x, y: bullet.y, ownerId: bullet.ownerId });
           } else destroyed = true;
           break;
@@ -482,6 +593,21 @@ export class RoyaleMode implements IGameMode {
     this.crates = this.crates.filter((item) => item !== crate);
     this.events.push({ type: 'crate_break', x: crate.x, y: crate.y });
     if (Math.random() < 0.35) this.pickups.push({ id: `loot-${++this.entitySeq}`, kind: randomPickup(), x: crate.x, y: crate.y });
+  }
+
+  private cratePolygons(): Vec2[][] {
+    return this.crates.map((crate) => {
+      const half = crate.size / 2;
+      const cos = Math.cos(crate.angle);
+      const sin = Math.sin(crate.angle);
+      return [
+        { x: -half, y: -half }, { x: half, y: -half },
+        { x: half, y: half }, { x: -half, y: half },
+      ].map((point) => ({
+        x: crate.x + point.x * cos - point.y * sin,
+        y: crate.y + point.x * sin + point.y * cos,
+      }));
+    });
   }
 
   private collectPickup(tank: RoyaleTank): void {
@@ -516,7 +642,10 @@ export class RoyaleMode implements IGameMode {
       if (tank.shield) {
         tank.shield = false;
         this.events.push({ type: 'shield_break', x: tank.body.position.x, y: tank.body.position.y, ownerId: tank.player.id });
-        Matter.Body.setVelocity(tank.body, { x: 8, y: -8 });
+        const dx = tank.body.position.x - barrel.x;
+        const dy = tank.body.position.y - barrel.y;
+        const distance = Math.hypot(dx, dy) || 1;
+        Matter.Body.setVelocity(tank.body, { x: (dx / distance) * 10, y: (dy / distance) * 10 });
       } else this.eliminate(tank, null, 'caught in a barrel blast');
     }
   }
@@ -579,23 +708,57 @@ export class RoyaleMode implements IGameMode {
     this.zone.phaseTimeLeftSec = Math.max(0,this.zoneTimerMs/1000);
     this.zone.shrinking = this.zoneTimerMs <= 16000 && this.zoneTimerMs > 0;
     if (this.zone.shrinking) {
-      const progress = Math.min(1,(16000-this.zoneTimerMs)/16000);
-      this.zone.currentX += (this.zone.nextX-this.zone.currentX) * progress * 0.02;
-      this.zone.currentY += (this.zone.nextY-this.zone.currentY) * progress * 0.02;
-      this.zone.currentRadius = Math.max(this.zone.nextRadius,this.zone.currentRadius-(350/16000)*dtMs);
+      const progress = Math.min(1, Math.max(0, (16000 - this.zoneTimerMs) / 16000));
+      this.zone.currentX = this.phaseStartX + (this.zone.nextX - this.phaseStartX) * progress;
+      this.zone.currentY = this.phaseStartY + (this.zone.nextY - this.phaseStartY) * progress;
+      this.zone.currentRadius =
+        this.phaseStartRadius + (this.zone.nextRadius - this.phaseStartRadius) * progress;
     }
     if (this.zoneTimerMs <= 0) {
-      this.zone.phase = Math.min(4,this.zone.phase+1);
       this.zone.currentX = this.zone.nextX;
       this.zone.currentY = this.zone.nextY;
       this.zone.currentRadius = this.zone.nextRadius;
-      this.zone.nextX = 1450 + Math.random()*500;
-      this.zone.nextY = 850 + Math.random()*500;
-      this.zone.nextRadius = Math.max(0,this.zone.currentRadius-420);
+      this.zone.phase = Math.min(4,this.zone.phase+1);
+      this.phaseStartX = this.zone.currentX;
+      this.phaseStartY = this.zone.currentY;
+      this.phaseStartRadius = this.zone.currentRadius;
+      if (this.phaseStartRadius > 0) {
+        const nextCenter = this.randomZoneCenter();
+        this.zone.nextX = nextCenter.x;
+        this.zone.nextY = nextCenter.y;
+        this.zone.nextRadius = Math.max(0, this.phaseStartRadius - 420);
+      } else {
+        this.zone.nextRadius = 0;
+        this.zone.nextX = this.zone.currentX;
+        this.zone.nextY = this.zone.currentY;
+      }
       this.zoneTimerMs = 28000;
       this.zone.phaseTimeLeftSec = 28;
       this.zone.shrinking = false;
     }
+  }
+
+  private randomZoneCenter(): Vec2 {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const point = { x: 180 + Math.random() * (ROYALE_WIDTH - 360), y: 120 + Math.random() * (ROYALE_HEIGHT - 240) };
+      if (pointInPolygon(point.x, point.y, ROYALE_RIM_VERTICES)) return point;
+    }
+    return { x: ROYALE_WIDTH / 2, y: ROYALE_HEIGHT / 2 };
+  }
+
+  private isSafeSupplyPoint(point: Vec2): boolean {
+    if (!pointInPolygon(point.x, point.y, ROYALE_RIM_VERTICES)) return false;
+    if (Math.hypot(point.x - this.zone.currentX, point.y - this.zone.currentY) > Math.max(0, this.zone.currentRadius - 44)) {
+      return false;
+    }
+    const solids = [
+      ...this.wallPolys,
+      ...(this.rotators?.getActivePolygons() ?? []),
+      ...(this.gates?.getSolidPolygons() ?? []),
+      ...this.cratePolygons(),
+    ];
+    if (solids.some((polygon) => polygonClearance(point, polygon) < 44)) return false;
+    return this.barrels.every((barrel) => Math.hypot(point.x - barrel.x, point.y - barrel.y) >= barrel.radius + 44);
   }
 
   private stepSupply(dtMs: number): void {
@@ -619,23 +782,51 @@ export class RoyaleMode implements IGameMode {
     this.supplyTimerMs -= dtMs;
     if (this.supplyTimerMs > 0) return;
     const firstDrop = this.matchTimeMs < 15000;
-    const angle = Math.random() * Math.PI * 2;
-    const radius = Math.sqrt(Math.random()) * Math.max(0, this.zone.currentRadius - 80);
-    const x = firstDrop ? ROYALE_WIDTH / 2 : this.zone.currentX + Math.cos(angle) * radius;
-    const y = firstDrop ? ROYALE_HEIGHT / 2 : this.zone.currentY + Math.sin(angle) * radius;
+    let point: Vec2 = { x: ROYALE_WIDTH / 2, y: ROYALE_HEIGHT / 2 };
+    if (firstDrop) {
+      point = { x: 1700, y: 1100 };
+    } else {
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const angle = Math.random() * Math.PI * 2;
+        const radius = Math.sqrt(Math.random()) * Math.max(0, this.zone.currentRadius - 44);
+        const candidate = {
+          x: this.zone.currentX + Math.cos(angle) * radius,
+          y: this.zone.currentY + Math.sin(angle) * radius,
+        };
+        if (this.isSafeSupplyPoint(candidate)) {
+          point = candidate;
+          break;
+        }
+      }
+      if (!this.isSafeSupplyPoint(point)) {
+        const nextCenter = { x: this.zone.nextX, y: this.zone.nextY };
+        point = this.isSafeSupplyPoint(nextCenter) ? nextCenter : { x: 1700, y: 1100 };
+      }
+    }
     const id = `supply-${++this.entitySeq}`;
-    this.supplyTelegraph = { id, x, y, remainingMs: ROYALE_CONFIG.supplyDropTelegraphMs };
-    this.addPing('supply', x, y, undefined, ROYALE_CONFIG.supplyDropTelegraphMs);
+    this.supplyTelegraph = { id, x: point.x, y: point.y, remainingMs: ROYALE_CONFIG.supplyDropTelegraphMs };
+    this.addPing('supply', point.x, point.y, undefined, ROYALE_CONFIG.supplyDropTelegraphMs);
   }
 
-  private eliminate(tank: RoyaleTank, shooterId: string | null, cause?: string): void {
+  private eliminate(tank: RoyaleTank, shooterId: string | null, cause?: string, bullet?: RoyaleBullet): void {
     if (!tank.alive) return;
     tank.alive = false;
+    if (tank.bodyInWorld) {
+      Matter.Composite.remove(this.engine.world, tank.body);
+      tank.bodyInWorld = false;
+    }
     Matter.Body.setVelocity(tank.body,{x:0,y:0});
+    this.events.push({
+      type: 'explosion',
+      x: tank.body.position.x,
+      y: tank.body.position.y,
+      ownerId: shooterId ?? undefined,
+    });
     if (shooterId && shooterId !== tank.player.id) {
       const shooter = this.tanks.get(shooterId);
       if (shooter) {
         shooter.kills++;
+        if (bullet?.bounces) shooter.bankKills++;
         shooter.player.score++;
         shooter.reloadMs = Math.min(shooter.reloadMs,ROYALE_CONFIG.killReloadCapMs);
         shooter.killBoostMs = ROYALE_CONFIG.killSpeedBoostMs;
@@ -660,8 +851,15 @@ export class RoyaleMode implements IGameMode {
   getSnapshot(tick: number, phase: RoomPhase, countdownSec: number): GameSnapshot {
     const entities: EntityState[]=[];
     const scores: Record<string,number>={};
+    const matchStats: Record<string, PlayerMatchStats> = {};
     for(const tank of this.tanks.values()) {
       scores[tank.player.id]=tank.kills;
+      matchStats[tank.player.id] = {
+        shotsFired: tank.shotsFired,
+        hits: tank.hits,
+        kills: tank.kills,
+        bankKills: tank.bankKills,
+      };
       entities.push({
         id:tank.player.id,kind:'tank',x:tank.body.position.x,y:tank.body.position.y,
         angle:tank.angle,vx:tank.body.velocity.x,vy:tank.body.velocity.y,radius:TANK_CONFIG.radius,
@@ -686,7 +884,7 @@ export class RoyaleMode implements IGameMode {
     return {
       tick,timestamp:Date.now(),serverTime:Date.now(),mode:'royale',phase,countdownSec,
       tankSpeed:this.speedMultiplier,tankDrift:this.driftPreset,
-      timeRemainingSec:0,entities,scores,winnerText:this.winnerText,events:[...this.events],
+      timeRemainingSec:0,entities,scores,matchStats,winnerText:this.winnerText,events:[...this.events],
       royaleState:{
         worldWidth:ROYALE_WIDTH,worldHeight:ROYALE_HEIGHT,aliveCount:this.aliveCount(),
         totalPlayers:this.tanks.size,killLeaderId:this.killLeaderId,zone:{...this.zone},

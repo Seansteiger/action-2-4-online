@@ -1458,7 +1458,7 @@ export function LobbyScreen({
                       className="flex items-center justify-between gap-2 border-b border-[#3A3631] py-2.5"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
-                        {room.mode === 'tank' ? (
+                        {room.mode === 'tank' || room.mode === 'royale' ? (
                           <TankIcon
                             color={displayColor}
                             customization={player.tankCustomization}

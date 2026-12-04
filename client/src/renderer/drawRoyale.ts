@@ -50,24 +50,35 @@ function getSolidPolygons(snapshot: GameSnapshot): Vec2[][] {
   }
   for (const crate of snapshot.royaleState?.crates ?? []) {
     const half = crate.size / 2;
+    const cos = Math.cos(crate.angle);
+    const sin = Math.sin(crate.angle);
     polygons.push([
-      {x:crate.x-half,y:crate.y-half},{x:crate.x+half,y:crate.y-half},
-      {x:crate.x+half,y:crate.y+half},{x:crate.x-half,y:crate.y+half},
-    ]);
+      { x: -half, y: -half }, { x: half, y: -half },
+      { x: half, y: half }, { x: -half, y: half },
+    ].map((point) => ({
+      x: crate.x + point.x * cos - point.y * sin,
+      y: crate.y + point.x * sin + point.y * cos,
+    })));
   }
   return polygons;
 }
 
-function drawMinimap(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot, localId: string | null): void {
+function drawMinimap(
+  ctx: CanvasRenderingContext2D,
+  snapshot: GameSnapshot,
+  localId: string | null,
+  viewHeight: number
+): void {
   const state = snapshot.royaleState;
   if (!state) return;
-  const transform = ctx.getTransform();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const width = 150;
-  const height = 98;
-  const x = ctx.canvas.width - width - 18;
-  const y = 18;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const compact = viewHeight < 480;
+  const width = compact ? 118 : 144;
+  const height = compact ? 76 : 94;
+  const x = 12;
+  const y = 48;
   ctx.fillStyle = 'rgba(20,18,16,0.78)';
   ctx.strokeStyle = 'rgba(255,255,255,0.3)';
   ctx.lineWidth = 1.5;
@@ -122,7 +133,62 @@ function drawMinimap(ctx: CanvasRenderingContext2D, snapshot: GameSnapshot, loca
   }
   ctx.restore();
   ctx.restore();
-  void transform;
+}
+
+function drawAcousticIndicators(
+  ctx: CanvasRenderingContext2D,
+  snapshot: GameSnapshot,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+): void {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const width = ctx.canvas.width / dpr;
+  const height = ctx.canvas.height / dpr;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const centerX = (minX + maxX) / 2;
+  const centerY = (minY + maxY) / 2;
+  const visible = snapshot.royaleState?.radarPings ?? [];
+  for (const ping of visible) {
+    if (ping.kind !== 'shot' && ping.kind !== 'sniper' && ping.kind !== 'decoy') continue;
+    if (ping.x >= minX && ping.x <= maxX && ping.y >= minY && ping.y <= maxY) continue;
+    const dx = ping.x - centerX;
+    const dy = ping.y - centerY;
+    const worldScaleX = width / Math.max(1, maxX - minX);
+    const worldScaleY = height / Math.max(1, maxY - minY);
+    let sx = (dx * worldScaleX);
+    let sy = (dy * worldScaleY);
+    const magnitude = Math.hypot(sx, sy) || 1;
+    sx /= magnitude;
+    sy /= magnitude;
+    const edgeX = Math.min((width / 2 - 20) / Math.max(0.001, Math.abs(sx)), Infinity);
+    const edgeY = Math.min((height / 2 - 20) / Math.max(0.001, Math.abs(sy)), Infinity);
+    const distance = Math.min(edgeX, edgeY);
+    const x = width / 2 + sx * distance;
+    const y = height / 2 + sy * distance;
+    const angle = Math.atan2(sy, sx);
+    const alpha = Math.max(0.2, ping.ttlMs / Math.max(1, ping.maxTtlMs));
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = ping.kind === 'decoy' ? '#F59E0B' : '#F87171';
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 10, -0.75, 0.75);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(11, 0);
+    ctx.lineTo(3, -5);
+    ctx.lineTo(3, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
 }
 
 export function drawRoyale(
@@ -158,7 +224,8 @@ export function drawRoyale(
     ctx.fillStyle = 'rgba(234,179,8,0.42)';
     ctx.fillRect(-strip.width / 2, -strip.height / 2, strip.width, strip.height);
     ctx.fillStyle = '#FDE68A';
-    for (let x = -strip.width / 2 + 20; x < strip.width / 2 - 20; x += 42) {
+    const scroll = (performance.now() * 0.08) % 42;
+    for (let x = -strip.width / 2 + 20 - scroll; x < strip.width / 2 - 20; x += 42) {
       ctx.beginPath();
       ctx.moveTo(x, -18); ctx.lineTo(x + 18, 0); ctx.lineTo(x, 18);
       ctx.lineWidth = 5; ctx.strokeStyle = '#FFF7C2'; ctx.stroke();
@@ -259,6 +326,36 @@ export function drawRoyale(
       if (entity.hasShield) {
         ctx.strokeStyle = 'rgba(34,211,238,0.9)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(entity.x, entity.y, (entity.radius ?? 19) + 10, 0, Math.PI * 2); ctx.stroke();
       }
+      if ((entity.empSlowPct ?? 0) > 0) {
+        ctx.save();
+        ctx.strokeStyle = '#67E8F9';
+        ctx.lineWidth = 2;
+        ctx.globalAlpha = 0.55 + 0.35 * Math.sin(performance.now() / 55);
+        for (let arc = 0; arc < 3; arc++) {
+          const start = performance.now() / 230 + arc * (Math.PI * 2 / 3);
+          const radius = (entity.radius ?? 19) + 10 + arc * 2;
+          ctx.beginPath();
+          ctx.arc(entity.x, entity.y, radius, start, start + 0.52);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      if (entity.inBush && entity.spotted && ownerId === localPlayerId) {
+        ctx.save();
+        ctx.font = 'bold 11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#451A03';
+        ctx.strokeStyle = '#FBBF24';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(entity.x - 34, entity.y - 46, 68, 20, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FDE68A';
+        ctx.fillText('! SPOTTED', entity.x, entity.y - 36);
+        ctx.restore();
+      }
       if (entity.overheatPct && entity.overheatPct > 0) {
         ctx.strokeStyle = '#FB923C'; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(entity.x, entity.y, 29, -Math.PI/2, -Math.PI/2 + Math.PI*2*entity.overheatPct); ctx.stroke();
       }
@@ -278,8 +375,28 @@ export function drawRoyale(
       }
       ctx.restore();
     } else if (entity.kind === 'bullet') {
-      ctx.save(); ctx.fillStyle = entity.color ?? '#FBBF24'; ctx.shadowColor = entity.color ?? '#FBBF24'; ctx.shadowBlur = 10;
-      ctx.beginPath(); ctx.arc(entity.x, entity.y, entity.radius ?? 5, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      const remaining = entity.rangePctRemaining;
+      const fizzling = remaining !== undefined && remaining < 0.16;
+      const flicker = fizzling ? 0.35 + 0.65 * Math.abs(Math.sin(performance.now() / 35)) : 1;
+      ctx.save();
+      ctx.globalAlpha = flicker;
+      ctx.fillStyle = entity.color ?? '#FBBF24';
+      ctx.shadowColor = entity.color ?? '#FBBF24';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(entity.x, entity.y, (entity.radius ?? 5) * (fizzling ? 0.7 + flicker * 0.3 : 1), 0, Math.PI * 2);
+      ctx.fill();
+      if (fizzling) {
+        const angle = entity.angle;
+        for (let spark = 0; spark < 3; spark++) {
+          const distance = 8 + spark * 5;
+          ctx.globalAlpha = flicker * (1 - spark * 0.25);
+          ctx.beginPath();
+          ctx.arc(entity.x - Math.cos(angle) * distance, entity.y - Math.sin(angle) * distance, 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
     }
   }
   for (const bush of ROYALE_BUSHES) {
@@ -303,6 +420,9 @@ export function drawRoyale(
     ctx.strokeStyle='rgba(255,255,255,0.8)'; ctx.setLineDash([12,10]); ctx.lineWidth=3; ctx.stroke(); ctx.setLineDash([]);
   }
   ctx.restore();
-  drawMinimap(ctx,snapshot,localPlayerId);
+  const worldWidth = ctx.canvas.width / scale;
+  const worldHeight = ctx.canvas.height / scale;
+  drawAcousticIndicators(ctx, snapshot, minX, minY, minX + worldWidth, minY + worldHeight);
+  drawMinimap(ctx, snapshot, localPlayerId, ctx.canvas.height / Math.min(window.devicePixelRatio || 1, 2));
   void dtSec;
 }

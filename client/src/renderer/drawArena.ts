@@ -2756,7 +2756,17 @@ export function drawArena(
     ctx.save();
     particles.spawnFromEvents(snapshot.events, snapshot.mode);
     drawRoyale(ctx, snapshot, localPlayerId, players, atlas, (entity, player) => {
-      drawTank(ctx, entity, player, entity.ownerId === localPlayerId || entity.id === localPlayerId, dtSec);
+      const ownerId = entity.ownerId ?? entity.id;
+      const emote = tankEmotes?.get(ownerId) ?? tankEmotes?.get(entity.id);
+      drawTank(
+        ctx,
+        entity,
+        player,
+        ownerId === localPlayerId,
+        dtSec,
+        victoryDance,
+        emote
+      );
     }, dtSec);
     particles.updateAndDraw(ctx, dtSec);
     ctx.restore();

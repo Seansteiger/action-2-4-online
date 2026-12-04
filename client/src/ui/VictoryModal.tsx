@@ -135,7 +135,7 @@ export function VictoryModal({
           {entries.map(({ player, score, lap }, index) => {
             const isLocal = player.id === localPlayerId;
             const displayColor = showTeamScores ? TEAM_COLORS[player.team] : player.color;
-            const stats = mode === 'tank' ? snapshot?.matchStats?.[player.id] : undefined;
+            const stats = mode === 'tank' || mode === 'royale' ? snapshot?.matchStats?.[player.id] : undefined;
             const accuracyPct =
               stats && stats.shotsFired > 0
                 ? Math.round((stats.hits / stats.shotsFired) * 100)
@@ -149,7 +149,7 @@ export function VictoryModal({
                   <span className="w-6 shrink-0 font-mono text-xs font-bold text-[#A8A29E] tabular-nums">
                     #{index + 1}
                   </span>
-                  {mode === 'tank' ? (
+                  {mode === 'tank' || mode === 'royale' ? (
                     <TankIcon
                       color={displayColor}
                       customization={player.tankCustomization}

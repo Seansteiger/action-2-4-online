@@ -648,7 +648,7 @@ export function GameCanvas({
         return;
       }
       const snap = socketClient.getLatestSnapshot();
-      if (snap?.mode !== 'tank' || snap.phase !== 'playing') {
+      if ((snap?.mode !== 'tank' && snap?.mode !== 'royale') || snap.phase !== 'playing') {
         return;
       }
       soundEngine.unlock();
@@ -818,10 +818,12 @@ export function GameCanvas({
           if (snapshot.phase !== 'gameover') {
             victoryRef.current.active = false;
           } else if (!victoryRef.current.active) {
-            if (snapshot.mode === 'tank') {
+            if (snapshot.mode === 'tank' || snapshot.mode === 'royale') {
               const winnerTank = selectWinningTank(snapshot, playersRef.current);
-              const winnerX = winnerTank ? winnerTank.x : ARENA_WIDTH / 2;
-              const winnerY = winnerTank ? winnerTank.y : ARENA_HEIGHT * 0.4;
+              const worldWidth = snapshot.mode === 'royale' ? ROYALE_WIDTH : ARENA_WIDTH;
+              const worldHeight = snapshot.mode === 'royale' ? ROYALE_HEIGHT : ARENA_HEIGHT;
+              const winnerX = winnerTank ? winnerTank.x : worldWidth / 2;
+              const winnerY = winnerTank ? winnerTank.y : worldHeight * 0.4;
               const baseAngle = winnerTank ? winnerTank.angle : 0;
               const ownerKey = winnerTank ? (winnerTank.ownerId ?? winnerTank.id) : null;
               const winnerColor =
@@ -1173,7 +1175,7 @@ export function GameCanvas({
               );
             }
 
-            if (victory.mode === 'tank' && victory.winnerId) {
+            if ((victory.mode === 'tank' || victory.mode === 'royale') && victory.winnerId) {
               hasVictoryZoom = true;
               const zoomT = Math.min(1, elapsedSec / 0.95);
               easedZoom = 1 - Math.pow(1 - zoomT, 3);
@@ -1282,7 +1284,7 @@ export function GameCanvas({
           }
 
           const tankEmotesMap = new Map<string, ActiveTankEmoteVisual>();
-          if (renderSnapshot.mode === 'tank' && activeEmotesRef.current.size > 0) {
+          if ((renderSnapshot.mode === 'tank' || renderSnapshot.mode === 'royale') && activeEmotesRef.current.size > 0) {
             for (const [playerId, entry] of activeEmotesRef.current) {
               const elapsed = Math.max(0, nowMs - entry.startedAtMs);
               if (elapsed >= EMOTE_DURATION_MS) {
