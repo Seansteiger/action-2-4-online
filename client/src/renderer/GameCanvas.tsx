@@ -798,11 +798,18 @@ export function GameCanvas({
             if (isNewTick && snapshot.events.length > 0) {
               soundEngine.playEvents(snapshot.events, localPlayerIdRef.current);
               particlesRef.current.spawnFromEvents(snapshot.events, snapshot.mode);
-              skidMarksRef.current.spawnFromEvents(snapshot.events);
+              skidMarksRef.current.spawnFromEvents(snapshot.events, snapshot.mode);
 
               for (const ev of snapshot.events) {
-                if (ev.type === 'shoot' && ev.ownerId) {
+                if ((ev.type === 'shoot' || ev.type === 'sniper') && ev.ownerId) {
                   triggerTankRecoil(ev.ownerId);
+                  if (ev.type === 'sniper' && ev.ownerId === localPlayerIdRef.current) {
+                    traumaRef.current = Math.min(1, traumaRef.current + 0.22);
+                  }
+                } else if (ev.type === 'barrel') {
+                  traumaRef.current = Math.min(1, traumaRef.current + 0.52);
+                } else if (ev.type === 'emp') {
+                  traumaRef.current = Math.min(1, traumaRef.current + 0.28);
                 } else if (ev.type === 'explosion' && ev.ownerId) {
                   traumaRef.current = Math.min(1, traumaRef.current + 0.42);
                 } else if (ev.type === 'goal') {
@@ -879,20 +886,24 @@ export function GameCanvas({
             }
           }
 
-          // Continuous subtle engine hum for Tank Fight & Car Race while playing
-          if (isPlaying && (snapshot.mode === 'tank' || snapshot.mode === 'race') && localPlayerIdRef.current) {
-            const targetKind = snapshot.mode === 'tank' ? 'tank' : 'car';
+          // Continuous subtle engine hum for Tank Fight, Battle Royale & Car Race while playing
+          if (
+            isPlaying &&
+            (snapshot.mode === 'tank' || snapshot.mode === 'royale' || snapshot.mode === 'race') &&
+            localPlayerIdRef.current
+          ) {
+            const isTankMode = snapshot.mode === 'tank' || snapshot.mode === 'royale';
+            const targetKind = isTankMode ? 'tank' : 'car';
             const localEntity = snapshot.entities.find(
               (e) =>
                 e.kind === targetKind &&
                 (e.ownerId === localPlayerIdRef.current || e.id === localPlayerIdRef.current)
             );
-            if (localEntity && (snapshot.mode !== 'tank' || (localEntity.hp ?? 1) > 0)) {
+            if (localEntity && (!isTankMode || (localEntity.hp ?? 1) > 0)) {
               const speed = Math.hypot(localEntity.vx, localEntity.vy);
-              const maxSpeed =
-                snapshot.mode === 'tank'
-                  ? TANK_CONFIG.forwardSpeed * getTankSpeedScale(tankSpeed)
-                  : 7.2;
+              const maxSpeed = isTankMode
+                ? TANK_CONFIG.forwardSpeed * getTankSpeedScale(tankSpeed)
+                : 7.2;
               soundEngine.updateEngineHum(snapshot.mode, true, Math.min(1, speed / maxSpeed));
             } else {
               soundEngine.updateEngineHum(snapshot.mode, false, 0);
@@ -1380,7 +1391,7 @@ export function GameCanvas({
             ctx.fillStyle = vignette;
             ctx.fillRect(0, 0, canvas.width, canvas.height);
             ctx.restore();
-          } else if (snapshot.mode === 'tank') {
+          } else if (snapshot.mode === 'tank' || snapshot.mode === 'royale') {
             ctx.save();
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             const cx = canvas.width / 2;

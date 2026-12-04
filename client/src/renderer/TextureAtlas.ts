@@ -6,9 +6,11 @@ import {
   SOCCER_CONFIG,
   SOCCER_GOAL_HEIGHTS,
   TANK_MAPS,
+  ROYALE_HEIGHT,
   ROYALE_OBSTACLES,
   ROYALE_RIM_VERTICES,
   ROYALE_WATER_ZONES,
+  ROYALE_WIDTH,
   type GameModeId,
   type RaceTrackId,
   type SoccerGoalSize,
@@ -58,82 +60,450 @@ export class TextureAtlas {
     this.asphaltPattern = this.buildAsphaltPattern(ctx);
   }
 
+  private paintFeatheredTileZones(
+    bctx: CanvasRenderingContext2D,
+    pattern: CanvasPattern | string,
+    polygons: ReadonlyArray<ReadonlyArray<Vec2>>,
+    worldX: number,
+    worldY: number,
+    tileW: number,
+    tileH: number,
+    tintRgba?: string,
+    featherOuter = 34,
+    featherInner = 14
+  ): void {
+    if (polygons.length === 0) return;
+    const maskCanvas = makeOffscreen(tileW, tileH);
+    if (!maskCanvas) return;
+    const mctx = maskCanvas.getContext('2d');
+    if (!mctx) return;
+
+    mctx.save();
+    mctx.translate(-worldX, -worldY);
+    mctx.lineJoin = 'round';
+    mctx.lineCap = 'round';
+    for (const poly of polygons) {
+      if (poly.length < 3) continue;
+      mctx.beginPath();
+      mctx.moveTo(poly[0].x, poly[0].y);
+      for (let i = 1; i < poly.length; i++) {
+        mctx.lineTo(poly[i].x, poly[i].y);
+      }
+      mctx.closePath();
+      mctx.strokeStyle = 'rgba(0, 0, 0, 0.16)';
+      mctx.lineWidth = featherOuter;
+      mctx.stroke();
+      mctx.strokeStyle = 'rgba(0, 0, 0, 0.42)';
+      mctx.lineWidth = featherInner;
+      mctx.stroke();
+      mctx.fillStyle = 'rgba(0, 0, 0, 0.94)';
+      mctx.fill();
+    }
+
+    mctx.globalCompositeOperation = 'source-in';
+    mctx.fillStyle = pattern;
+    mctx.fillRect(worldX, worldY, tileW, tileH);
+
+    if (tintRgba) {
+      mctx.globalCompositeOperation = 'source-atop';
+      mctx.fillStyle = tintRgba;
+      mctx.fillRect(worldX, worldY, tileW, tileH);
+    }
+    mctx.restore();
+
+    bctx.drawImage(maskCanvas, worldX, worldY);
+  }
+
   public getRoyaleTileCanvases(): HTMLCanvasElement[] {
     if (this.royaleTiles) return this.royaleTiles;
+
+    const tileW = 1700;
+    const tileH = 1100;
+    const sandFill = this.sandPattern ?? '#C0B485';
+    const slateFill = this.slateFloorPattern ?? '#868F9B';
+    const grassFill = this.grassPattern ?? '#5D8A33';
+
+    // Organic world-space biome zones (feathered smoothly into the base Tank Fight sand floor)
+    const oasisTurfZones: ReadonlyArray<ReadonlyArray<Vec2>> = [
+      [
+        { x: 165, y: 1150 },
+        { x: 540, y: 1125 },
+        { x: 960, y: 1190 },
+        { x: 1295, y: 1320 },
+        { x: 1410, y: 1640 },
+        { x: 1360, y: 1995 },
+        { x: 960, y: 2075 },
+        { x: 430, y: 1985 },
+        { x: 160, y: 1680 },
+      ],
+      [
+        { x: 1180, y: 1030 },
+        { x: 1415, y: 1015 },
+        { x: 1460, y: 1210 },
+        { x: 1290, y: 1330 },
+        { x: 1140, y: 1190 },
+      ],
+    ];
+
+    const foundryFloorZones: ReadonlyArray<ReadonlyArray<Vec2>> = [
+      [
+        { x: 1940, y: 115 },
+        { x: 2740, y: 130 },
+        { x: 3175, y: 280 },
+        { x: 3260, y: 740 },
+        { x: 3140, y: 1015 },
+        { x: 2490, y: 1030 },
+        { x: 2010, y: 955 },
+        { x: 1905, y: 540 },
+      ],
+    ];
+
+    const citadelPlazaPoly: ReadonlyArray<Vec2> = [
+      { x: 1510, y: 865 },
+      { x: 1890, y: 865 },
+      { x: 1940, y: 945 },
+      { x: 1940, y: 1255 },
+      { x: 1890, y: 1335 },
+      { x: 1510, y: 1335 },
+      { x: 1460, y: 1255 },
+      { x: 1460, y: 945 },
+    ];
+
+    // Precompute deterministic tabletop surface mottling & pebbles in world space so tiles never mismatch
+    const rng = createSeededRng(902107);
+    const mottlingBlobs: Array<{ x: number; y: number; r: number; dark: boolean; alpha: number }> = [];
+    for (let i = 0; i < 160; i++) {
+      mottlingBlobs.push({
+        x: 110 + rng() * (ROYALE_WIDTH - 220),
+        y: 90 + rng() * (ROYALE_HEIGHT - 180),
+        r: 32 + rng() * 76,
+        dark: rng() > 0.5,
+        alpha: 0.05 + rng() * 0.06,
+      });
+    }
+    const pebbles: Array<{ x: number; y: number; r: number; rot: number; dark: boolean }> = [];
+    for (let i = 0; i < 340; i++) {
+      pebbles.push({
+        x: 110 + rng() * (ROYALE_WIDTH - 220),
+        y: 90 + rng() * (ROYALE_HEIGHT - 180),
+        r: 1.5 + rng() * 2.5,
+        rot: rng() * Math.PI,
+        dark: rng() > 0.45,
+      });
+    }
+
+    // Build unified Tank Fight visual obstacles: outer carved canyon cliff + interior cover blocks
+    const rimVisualObstacle: TankVisualObstacle = {
+      style: 'rock',
+      isInterior: false,
+      points: [
+        { x: -120, y: -120 },
+        { x: ROYALE_WIDTH + 120, y: -120 },
+        { x: ROYALE_WIDTH + 120, y: ROYALE_HEIGHT + 120 },
+        { x: -120, y: ROYALE_HEIGHT + 120 },
+      ],
+      holes: [ROYALE_RIM_VERTICES],
+    };
+
+    const interiorVisualObstacles: TankVisualObstacle[] = ROYALE_OBSTACLES.map((obs) => ({
+      style: obs.style === 'steel' || obs.style === 'citadel' ? 'stone' : 'rock',
+      isInterior: true,
+      points: obs.points,
+    }));
+
+    const crystalObstacles = ROYALE_OBSTACLES.filter((obs) => obs.style === 'crystal');
+    const quarryObstacles = ROYALE_OBSTACLES.filter((obs) => obs.style === 'quarry');
+    const steelObstacles = ROYALE_OBSTACLES.filter((obs) => obs.style === 'steel');
+
     const tiles: HTMLCanvasElement[] = [];
     for (let tileY = 0; tileY < 2; tileY++) {
       for (let tileX = 0; tileX < 2; tileX++) {
-        const canvas = makeOffscreen(1700, 1100);
-        const context = canvas?.getContext('2d');
-        if (!canvas || !context) continue;
-        const worldX = tileX * 1700;
-        const worldY = tileY * 1100;
-        context.fillStyle = tileY === 0 ? (tileX === 0 ? '#C58D56' : '#59616A') : (tileX === 0 ? '#397450' : '#D8A94F');
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        if (tileY === 0 && tileX === 1) {
-          context.strokeStyle = 'rgba(20,25,30,0.28)';
-          context.lineWidth = 2;
-          for (let x = 0; x < canvas.width; x += 64) {
-            context.beginPath(); context.moveTo(x, 0); context.lineTo(x, canvas.height); context.stroke();
-          }
-          for (let y = 0; y < canvas.height; y += 64) {
-            context.beginPath(); context.moveTo(0, y); context.lineTo(canvas.width, y); context.stroke();
-          }
-        } else {
-          const rng = createSeededRng(711 + tileY * 5 + tileX);
-          context.fillStyle = 'rgba(255,235,180,0.12)';
-          for (let i = 0; i < 900; i++) {
-            context.beginPath();
-            context.arc(rng() * 1700, rng() * 1100, 0.6 + rng() * 1.8, 0, Math.PI * 2);
-            context.fill();
-          }
+        const canvas = makeOffscreen(tileW, tileH);
+        const bctx = canvas?.getContext('2d');
+        if (!canvas || !bctx) continue;
+
+        const worldX = tileX * tileW;
+        const worldY = tileY * tileH;
+
+        bctx.save();
+        bctx.translate(-worldX, -worldY);
+
+        // 1. Unified Tank Fight warm khaki desert floor across the entire basin (zero tile seams)
+        bctx.fillStyle = sandFill;
+        bctx.fillRect(worldX, worldY, tileW, tileH);
+
+        // 2. Subtle biome atmospheric washes (world-space radial gradients so transitions are seamless)
+        const quarryWash = bctx.createRadialGradient(780, 560, 80, 780, 560, 760);
+        quarryWash.addColorStop(0, 'rgba(154, 96, 56, 0.17)');
+        quarryWash.addColorStop(0.65, 'rgba(138, 86, 48, 0.08)');
+        quarryWash.addColorStop(1, 'rgba(138, 86, 48, 0)');
+        bctx.fillStyle = quarryWash;
+        bctx.fillRect(worldX, worldY, tileW, tileH);
+
+        const duneWash = bctx.createRadialGradient(2620, 1640, 100, 2620, 1640, 860);
+        duneWash.addColorStop(0, 'rgba(228, 184, 92, 0.24)');
+        duneWash.addColorStop(0.6, 'rgba(210, 162, 74, 0.11)');
+        duneWash.addColorStop(1, 'rgba(210, 162, 74, 0)');
+        bctx.fillStyle = duneWash;
+        bctx.fillRect(worldX, worldY, tileW, tileH);
+
+        // Subtle wind-swept sand dune ripples in SE Dune Outpost
+        bctx.save();
+        bctx.lineCap = 'round';
+        for (let r = 0; r < 9; r++) {
+          const baseY = 1180 + r * 105;
+          const startX = 2020 + (r % 2) * 90;
+          bctx.strokeStyle = 'rgba(248, 232, 182, 0.20)';
+          bctx.lineWidth = 6;
+          bctx.beginPath();
+          bctx.moveTo(startX, baseY);
+          bctx.bezierCurveTo(startX + 340, baseY - 38, startX + 740, baseY + 34, startX + 1140, baseY - 12);
+          bctx.stroke();
+
+          bctx.strokeStyle = 'rgba(126, 92, 42, 0.11)';
+          bctx.lineWidth = 4;
+          bctx.beginPath();
+          bctx.moveTo(startX, baseY + 6);
+          bctx.bezierCurveTo(startX + 340, baseY - 32, startX + 740, baseY + 40, startX + 1140, baseY - 6);
+          bctx.stroke();
         }
-        if (tileY === 1 && tileX === 0) {
-          for (const zone of ROYALE_WATER_ZONES) {
-            context.beginPath();
-            zone.points.forEach((point, index) => {
-              const x = point.x - worldX, y = point.y - worldY;
-              if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
-            });
-            context.closePath();
-            context.fillStyle = 'rgba(22,190,190,0.58)';
-            context.fill();
-            context.strokeStyle = 'rgba(153,246,228,0.7)';
-            context.lineWidth = 5;
-            context.stroke();
+        bctx.restore();
+
+        // 3. Feathered Ricochet Foundry industrial slate deck (uses Tank Fight's slateFloorPattern)
+        this.paintFeatheredTileZones(
+          bctx,
+          slateFill,
+          foundryFloorZones,
+          worldX,
+          worldY,
+          tileW,
+          tileH,
+          'rgba(30, 41, 59, 0.14)',
+          44,
+          18
+        );
+
+        // 4. Feathered Oasis lush grass turf (uses Tank Fight's grassPattern)
+        this.paintFeatheredTileZones(
+          bctx,
+          grassFill,
+          oasisTurfZones,
+          worldX,
+          worldY,
+          tileW,
+          tileH,
+          'rgba(34, 92, 24, 0.10)',
+          42,
+          16
+        );
+
+        // 5. Central Citadel fortified stone courtyard + tactical compass emblem
+        this.paintFeatheredTileZones(
+          bctx,
+          slateFill,
+          [citadelPlazaPoly],
+          worldX,
+          worldY,
+          tileW,
+          tileH,
+          'rgba(52, 46, 38, 0.18)',
+          24,
+          10
+        );
+        bctx.save();
+        tracePolyPath(bctx, citadelPlazaPoly);
+        bctx.strokeStyle = 'rgba(38, 33, 28, 0.34)';
+        bctx.lineWidth = 4;
+        bctx.stroke();
+        bctx.strokeStyle = 'rgba(245, 236, 214, 0.18)';
+        bctx.lineWidth = 1.5;
+        bctx.beginPath();
+        bctx.arc(1700, 1100, 128, 0, Math.PI * 2);
+        bctx.stroke();
+        bctx.strokeStyle = 'rgba(30, 41, 59, 0.25)';
+        bctx.lineWidth = 2;
+        bctx.setLineDash([12, 10]);
+        bctx.beginPath();
+        bctx.arc(1700, 1100, 168, 0, Math.PI * 2);
+        bctx.stroke();
+        bctx.setLineDash([]);
+        bctx.restore();
+
+        // 6. Natural tabletop earth mottling & pebbles across the basin
+        for (const blob of mottlingBlobs) {
+          if (
+            blob.x + blob.r < worldX ||
+            blob.x - blob.r > worldX + tileW ||
+            blob.y + blob.r < worldY ||
+            blob.y - blob.r > worldY + tileH
+          ) {
+            continue;
           }
+          const g = bctx.createRadialGradient(blob.x, blob.y, 4, blob.x, blob.y, blob.r);
+          g.addColorStop(
+            0,
+            blob.dark
+              ? `rgba(82, 66, 44, ${blob.alpha.toFixed(3)})`
+              : `rgba(255, 248, 228, ${blob.alpha.toFixed(3)})`
+          );
+          g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          bctx.fillStyle = g;
+          bctx.beginPath();
+          bctx.arc(blob.x, blob.y, blob.r, 0, Math.PI * 2);
+          bctx.fill();
         }
-        for (const obstacle of ROYALE_OBSTACLES) {
-          if (!obstacle.points.some((point) => point.x >= worldX - 100 && point.x <= worldX + 1800 && point.y >= worldY - 100 && point.y <= worldY + 1200)) continue;
-          context.beginPath();
-          obstacle.points.forEach((point, index) => {
-            const x = point.x - worldX, y = point.y - worldY;
-            if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
-          });
-          context.closePath();
-          context.fillStyle = obstacle.style === 'steel' ? '#333B45' : obstacle.style === 'ruin' ? '#6C6655' : obstacle.style === 'crystal' ? '#7554A6' : obstacle.style === 'citadel' ? '#514B46' : '#9A5941';
-          context.fill();
-          context.strokeStyle = 'rgba(255,238,205,0.42)';
-          context.lineWidth = 5;
-          context.stroke();
+
+        for (const peb of pebbles) {
+          if (
+            peb.x < worldX - 6 ||
+            peb.x > worldX + tileW + 6 ||
+            peb.y < worldY - 6 ||
+            peb.y > worldY + tileH + 6
+          ) {
+            continue;
+          }
+          bctx.fillStyle = peb.dark ? 'rgba(72, 62, 48, 0.24)' : 'rgba(134, 122, 100, 0.24)';
+          bctx.beginPath();
+          bctx.ellipse(peb.x, peb.y, peb.r * 1.35, peb.r, peb.rot, 0, Math.PI * 2);
+          bctx.fill();
         }
-        context.save();
-        context.translate(-worldX, -worldY);
-        context.beginPath();
-        ROYALE_RIM_VERTICES.forEach((point, index) => {
-          if (index === 0) context.moveTo(point.x, point.y); else context.lineTo(point.x, point.y);
-        });
-        context.closePath();
-        context.strokeStyle = '#584034';
-        context.lineWidth = 26;
-        context.stroke();
-        context.strokeStyle = '#D5A36B';
-        context.lineWidth = 7;
-        context.stroke();
-        context.restore();
+
+        // 7. Layered tabletop Oasis Water Pools (wet sand bank -> shallow turquoise -> deep teal -> caustic glints)
+        for (const zone of ROYALE_WATER_ZONES) {
+          const bounds = getPolygonBounds(zone.points);
+          if (
+            bounds.maxX < worldX - 30 ||
+            bounds.minX > worldX + tileW + 30 ||
+            bounds.maxY < worldY - 30 ||
+            bounds.minY > worldY + tileH + 30
+          ) {
+            continue;
+          }
+
+          bctx.save();
+          // Damp dark sand shoreline
+          tracePolyPath(bctx, zone.points);
+          bctx.strokeStyle = 'rgba(74, 58, 36, 0.42)';
+          bctx.lineWidth = 22;
+          bctx.lineJoin = 'round';
+          bctx.stroke();
+
+          // Shallow sunlit turquoise shelf
+          const poolGrad = bctx.createRadialGradient(
+            bounds.cx - 18,
+            bounds.cy - 14,
+            10,
+            bounds.cx,
+            bounds.cy,
+            Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) * 0.65
+          );
+          poolGrad.addColorStop(0, '#0E7490');
+          poolGrad.addColorStop(0.58, '#0891B2');
+          poolGrad.addColorStop(0.88, '#22D3EE');
+          poolGrad.addColorStop(1, '#5EEAD4');
+          tracePolyPath(bctx, zone.points);
+          bctx.fillStyle = poolGrad;
+          bctx.fill();
+
+          // Clipped inner depth shadow + shimmering water ripples
+          bctx.save();
+          tracePolyPath(bctx, zone.points);
+          bctx.clip();
+
+          bctx.strokeStyle = 'rgba(8, 51, 68, 0.35)';
+          bctx.lineWidth = 10;
+          tracePolyPath(bctx, zone.points, 3, 4);
+          bctx.stroke();
+
+          bctx.strokeStyle = 'rgba(207, 250, 254, 0.34)';
+          bctx.lineWidth = 2;
+          bctx.lineCap = 'round';
+          for (let w = -2; w <= 2; w++) {
+            const ry = bounds.cy + w * 22;
+            const rx = bounds.cx + (w % 2 === 0 ? -36 : -14);
+            bctx.beginPath();
+            bctx.moveTo(rx, ry);
+            bctx.quadraticCurveTo(rx + 28, ry - 6, rx + 58, ry);
+            bctx.stroke();
+          }
+          bctx.restore();
+
+          // Crisp water foam rim
+          tracePolyPath(bctx, zone.points);
+          bctx.strokeStyle = 'rgba(204, 251, 241, 0.65)';
+          bctx.lineWidth = 2.5;
+          bctx.lineJoin = 'round';
+          bctx.stroke();
+          bctx.restore();
+        }
+
+        // 8. Carved 3D Canyon Rim Cliffs + Interior Obstacles using Tank Fight's 4-layer bevel pipeline
+        drawTankVisualObstacles(bctx, [rimVisualObstacle, ...interiorVisualObstacles], this);
+
+        // 9. Biome-specific surface accents layered cleanly over the Tank Fight beveled obstacles
+        // Warm terracotta sandstone tint on Quarry boulders
+        for (const obs of quarryObstacles) {
+          bctx.save();
+          tracePolyPath(bctx, obs.points);
+          bctx.fillStyle = 'rgba(154, 82, 46, 0.22)';
+          bctx.fill();
+          bctx.restore();
+        }
+
+        // Industrial riveted dark steel tint + yellow hazard corner ticks on Foundry steel walls
+        for (const obs of steelObstacles) {
+          const bounds = getPolygonBounds(obs.points);
+          bctx.save();
+          tracePolyPath(bctx, obs.points);
+          bctx.fillStyle = 'rgba(30, 41, 59, 0.26)';
+          bctx.fill();
+          bctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+          for (const p of obs.points) {
+            const bx = p.x + (bounds.cx - p.x) * 0.18;
+            const by = p.y + (bounds.cy - p.y) * 0.18;
+            bctx.beginPath();
+            bctx.arc(bx, by, 2.1, 0, Math.PI * 2);
+            bctx.fill();
+          }
+          bctx.restore();
+        }
+
+        // Faceted crystalline sandstone-amethyst sheen on Dune Outpost prism crystals
+        for (const obs of crystalObstacles) {
+          const bounds = getPolygonBounds(obs.points);
+          bctx.save();
+          tracePolyPath(bctx, obs.points);
+          const crystalGrad = bctx.createLinearGradient(
+            bounds.minX,
+            bounds.minY,
+            bounds.maxX,
+            bounds.maxY
+          );
+          crystalGrad.addColorStop(0, 'rgba(196, 181, 253, 0.42)');
+          crystalGrad.addColorStop(0.5, 'rgba(124, 58, 237, 0.26)');
+          crystalGrad.addColorStop(1, 'rgba(59, 7, 100, 0.36)');
+          bctx.fillStyle = crystalGrad;
+          bctx.fill();
+
+          // Sharp prism facet ridge lines meeting at an off-center apex
+          const apexX = bounds.cx - 8;
+          const apexY = bounds.cy - 10;
+          bctx.strokeStyle = 'rgba(237, 233, 254, 0.48)';
+          bctx.lineWidth = 1.6;
+          for (const p of obs.points) {
+            bctx.beginPath();
+            bctx.moveTo(apexX, apexY);
+            bctx.lineTo(p.x, p.y);
+            bctx.stroke();
+          }
+          bctx.restore();
+        }
+
+        bctx.restore();
         tiles.push(canvas);
       }
     }
+
     this.royaleTiles = tiles;
     return tiles;
   }
@@ -925,9 +1295,9 @@ export class TextureAtlas {
     const h = maxY - minY;
 
     ctx.save();
-    if (mode === 'tank') {
+    if (mode === 'tank' || mode === 'royale') {
       ctx.fillStyle =
-        tankTheme === 'slate'
+        mode === 'tank' && tankTheme === 'slate'
           ? (this.concretePattern ?? '#6B7280')
           : (this.rockPattern ?? '#6E675E');
       ctx.fillRect(minX, minY, w, h);

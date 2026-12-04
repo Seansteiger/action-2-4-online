@@ -90,6 +90,27 @@ export class ParticleSystem {
         case 'explosion':
           this.spawnExplosion(x, y);
           break;
+        case 'barrel':
+          this.spawnBarrelExplosion(x, y);
+          break;
+        case 'crate_break':
+          this.spawnCrateBreak(x, y);
+          break;
+        case 'emp':
+          this.spawnEmpBlast(x, y);
+          break;
+        case 'pickup':
+          this.spawnPickupBurst(x, y);
+          break;
+        case 'shield_break':
+          this.spawnShieldBreak(x, y);
+          break;
+        case 'sniper':
+          this.spawnSniperFlash(x, y);
+          break;
+        case 'decoy':
+          this.spawnDecoyBurst(x, y);
+          break;
         case 'goal':
           this.spawnGoalConfetti(x, y);
           break;
@@ -572,7 +593,7 @@ export class ParticleSystem {
   }
 
   private spawnBounceSparks(x: number, y: number, mode: GameModeId): void {
-    const color = mode === 'tank' ? '#FDE047' : '#F8FAFC';
+    const color = mode === 'tank' || mode === 'royale' ? '#FDE047' : '#F8FAFC';
     for (let i = 0; i < 8; i++) {
       const a = Math.random() * Math.PI * 2;
       const speed = 65 + Math.random() * 135;
@@ -587,6 +608,323 @@ export class ParticleSystem {
         life: 0,
         maxLife: 0.17,
         drag: 0.9,
+        gravity: 0,
+        shape: 'circle',
+        angle: 0,
+        spin: 0,
+      });
+    }
+  }
+
+  private spawnBarrelExplosion(x: number, y: number): void {
+    this.spawnExplosion(x, y);
+    // Secondary large fuel-blast shockwave ring
+    this.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 56,
+      color: '#F97316',
+      alpha: 0.88,
+      life: 0,
+      maxLife: 0.46,
+      drag: 1,
+      gravity: 0,
+      shape: 'ring',
+      angle: 0,
+      spin: 0,
+    });
+    // Flying glowing drum shrapnel & billowing dark fuel smoke
+    const debrisColors = ['#EF4444', '#FB923C', '#FDE047', '#334155'];
+    for (let i = 0; i < 18; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const speed = 120 + Math.random() * 290;
+      this.push({
+        x,
+        y,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        size: 4 + Math.random() * 5,
+        color: debrisColors[i % debrisColors.length],
+        alpha: 0.95,
+        life: 0,
+        maxLife: 0.38 + Math.random() * 0.28,
+        drag: 0.92,
+        gravity: 0,
+        shape: i % 3 === 0 ? 'rect' : 'circle',
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 14,
+      });
+    }
+  }
+
+  private spawnCrateBreak(x: number, y: number): void {
+    const woodPalette = ['#A47141', '#8B5E34', '#D6A46C', '#5C3A1E'];
+    for (let i = 0; i < 16; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const speed = 75 + Math.random() * 190;
+      this.push({
+        x: x + (Math.random() - 0.5) * 14,
+        y: y + (Math.random() - 0.5) * 14,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        size: 4.5 + Math.random() * 5.5,
+        color: woodPalette[i % woodPalette.length],
+        alpha: 0.95,
+        life: 0,
+        maxLife: 0.36 + Math.random() * 0.25,
+        drag: 0.91,
+        gravity: 0,
+        shape: 'rect',
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 16,
+        aspect: 0.35 + Math.random() * 0.3,
+      });
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const speed = 25 + Math.random() * 55;
+      this.push({
+        x,
+        y,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        size: 7 + Math.random() * 6,
+        color: '#D6C3A5',
+        alpha: 0.45,
+        life: 0,
+        maxLife: 0.42,
+        drag: 0.93,
+        gravity: 0,
+        shape: 'circle',
+        angle: 0,
+        spin: 0,
+      });
+    }
+  }
+
+  private spawnEmpBlast(x: number, y: number): void {
+    this.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 62,
+      color: '#22D3EE',
+      alpha: 0.92,
+      life: 0,
+      maxLife: 0.44,
+      drag: 1,
+      gravity: 0,
+      shape: 'ring',
+      angle: 0,
+      spin: 0,
+    });
+    this.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 36,
+      color: '#E0F2FE',
+      alpha: 0.85,
+      life: 0,
+      maxLife: 0.32,
+      drag: 1,
+      gravity: 0,
+      shape: 'ring',
+      angle: 0,
+      spin: 0,
+    });
+    for (let i = 0; i < 18; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const speed = 95 + Math.random() * 210;
+      this.push({
+        x,
+        y,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        size: 3.5 + Math.random() * 4,
+        color: i % 2 === 0 ? '#67E8F9' : '#FFFFFF',
+        alpha: 0.95,
+        life: 0,
+        maxLife: 0.28 + Math.random() * 0.2,
+        drag: 0.92,
+        gravity: 0,
+        shape: 'star',
+        angle: Math.random() * Math.PI,
+        spin: (Math.random() - 0.5) * 14,
+      });
+    }
+  }
+
+  private spawnPickupBurst(x: number, y: number): void {
+    this.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 16,
+      color: '#FDE047',
+      alpha: 0.82,
+      life: 0,
+      maxLife: 0.28,
+      drag: 1,
+      gravity: 0,
+      shape: 'ring',
+      angle: 0,
+      spin: 0,
+    });
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI * 2) / 12 + Math.random() * 0.2;
+      const speed = 65 + Math.random() * 95;
+      this.push({
+        x,
+        y,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        size: 3.5 + Math.random() * 3,
+        color: i % 2 === 0 ? '#FEF08A' : '#FFFFFF',
+        alpha: 0.95,
+        life: 0,
+        maxLife: 0.34,
+        drag: 0.92,
+        gravity: 0,
+        shape: 'star',
+        angle: Math.random() * Math.PI,
+        spin: 8,
+      });
+    }
+  }
+
+  private spawnShieldBreak(x: number, y: number): void {
+    this.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 24,
+      color: '#38BDF8',
+      alpha: 0.9,
+      life: 0,
+      maxLife: 0.3,
+      drag: 1,
+      gravity: 0,
+      shape: 'ring',
+      angle: 0,
+      spin: 0,
+    });
+    const shardColors = ['#E0F2FE', '#67E8F9', '#38BDF8', '#0284C7'];
+    for (let i = 0; i < 16; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const speed = 90 + Math.random() * 170;
+      this.push({
+        x,
+        y,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        size: 4 + Math.random() * 4,
+        color: shardColors[i % shardColors.length],
+        alpha: 0.95,
+        life: 0,
+        maxLife: 0.32 + Math.random() * 0.18,
+        drag: 0.93,
+        gravity: 0,
+        shape: 'rect',
+        angle: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 18,
+        aspect: 0.65,
+      });
+    }
+  }
+
+  private spawnSniperFlash(x: number, y: number): void {
+    this.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 16,
+      color: '#FFFFFF',
+      alpha: 0.98,
+      life: 0,
+      maxLife: 0.12,
+      drag: 1,
+      gravity: 0,
+      shape: 'star',
+      angle: Math.random() * Math.PI,
+      spin: 5,
+    });
+    this.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 14,
+      color: '#F87171',
+      alpha: 0.88,
+      life: 0,
+      maxLife: 0.22,
+      drag: 1,
+      gravity: 0,
+      shape: 'ring',
+      angle: 0,
+      spin: 0,
+    });
+    for (let i = 0; i < 8; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const speed = 45 + Math.random() * 110;
+      this.push({
+        x,
+        y,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        size: 2.5 + Math.random() * 3,
+        color: i % 2 === 0 ? '#FCA5A5' : '#FFFFFF',
+        alpha: 0.9,
+        life: 0,
+        maxLife: 0.22,
+        drag: 0.91,
+        gravity: 0,
+        shape: 'circle',
+        angle: 0,
+        spin: 0,
+      });
+    }
+  }
+
+  private spawnDecoyBurst(x: number, y: number): void {
+    this.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 20,
+      color: '#FB923C',
+      alpha: 0.85,
+      life: 0,
+      maxLife: 0.34,
+      drag: 1,
+      gravity: 0,
+      shape: 'ring',
+      angle: 0,
+      spin: 0,
+    });
+    for (let i = 0; i < 10; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const speed = 45 + Math.random() * 90;
+      this.push({
+        x,
+        y,
+        vx: Math.cos(a) * speed,
+        vy: Math.sin(a) * speed,
+        size: 3 + Math.random() * 3,
+        color: i % 2 === 0 ? '#FEF08A' : '#FB923C',
+        alpha: 0.9,
+        life: 0,
+        maxLife: 0.28,
+        drag: 0.92,
         gravity: 0,
         shape: 'circle',
         angle: 0,
@@ -642,6 +980,7 @@ export class SkidMarkSystem {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private prevCarPos = new Map<string, { x: number; y: number; angle: number }>();
+  private royaleScorches: Array<{ x: number; y: number; radius: number }> = [];
 
   private ensureLayer(): CanvasRenderingContext2D | null {
     if (typeof document === 'undefined') return null;
@@ -656,17 +995,48 @@ export class SkidMarkSystem {
 
   public clear(): void {
     this.prevCarPos.clear();
+    this.royaleScorches.length = 0;
     if (this.ctx) {
       this.ctx.clearRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
     }
   }
 
-  public spawnFromEvents(events: GameEvent[]): void {
+  public spawnFromEvents(events: GameEvent[], mode?: GameModeId): void {
     for (const ev of events) {
-      if (ev.type === 'explosion' && ev.x !== undefined && ev.y !== undefined && ev.ownerId) {
+      if (ev.x === undefined || ev.y === undefined) continue;
+      if (mode === 'royale') {
+        if (ev.type === 'barrel') {
+          this.addRoyaleScorch(ev.x, ev.y, 52);
+        } else if (ev.type === 'explosion' && ev.ownerId) {
+          this.addRoyaleScorch(ev.x, ev.y, 32);
+        }
+      } else if (ev.type === 'explosion' && ev.ownerId) {
         this.addExplosionScorch(ev.x, ev.y);
       }
     }
+  }
+
+  public addRoyaleScorch(x: number, y: number, radius = 32): void {
+    if (this.royaleScorches.length >= 64) {
+      this.royaleScorches.shift();
+    }
+    this.royaleScorches.push({ x, y, radius });
+  }
+
+  public drawRoyaleScorches(ctx: CanvasRenderingContext2D): void {
+    if (this.royaleScorches.length === 0) return;
+    ctx.save();
+    for (const s of this.royaleScorches) {
+      const g = ctx.createRadialGradient(s.x, s.y, 2, s.x, s.y, s.radius);
+      g.addColorStop(0, 'rgba(15, 12, 10, 0.52)');
+      g.addColorStop(0.55, 'rgba(28, 22, 18, 0.25)');
+      g.addColorStop(1, 'rgba(28, 22, 18, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   public addExplosionScorch(x: number, y: number): void {
@@ -2115,12 +2485,45 @@ function drawBullet(ctx: CanvasRenderingContext2D, bullet: EntityState): void {
     Math.hypot(bullet.vx, bullet.vy) > 0.1
       ? Math.atan2(bullet.vy, bullet.vx)
       : bullet.angle;
+  const kind = bullet.bulletKind ?? 'normal';
+  const remaining = bullet.rangePctRemaining;
+  const fizzling = remaining !== undefined && remaining < 0.16;
+  const flicker = fizzling ? 0.35 + 0.65 * Math.abs(Math.sin(performance.now() / 35)) : 1;
 
-  // Faint white ricochet line if trail has bounce vertices
+  const isSniper = kind === 'sniper';
+  const isRicochet = kind === 'ricochet';
+  const tailLen = isSniper ? r * 8.5 : isRicochet ? r * 6.0 : r * 4.5;
+  const tailMidColor = isSniper
+    ? 'rgba(239, 68, 68, 0.82)'
+    : isRicochet
+      ? 'rgba(34, 211, 238, 0.78)'
+      : 'rgba(251, 146, 60, 0.72)';
+  const tailEndColor = isSniper
+    ? 'rgba(239, 68, 68, 0)'
+    : isRicochet
+      ? 'rgba(34, 211, 238, 0)'
+      : 'rgba(251, 146, 60, 0)';
+  const glowMidColor = isSniper ? '#F87171' : isRicochet ? '#22D3EE' : '#FB923C';
+  const glowOuterColor = isSniper
+    ? 'rgba(239, 68, 68, 0)'
+    : isRicochet
+      ? 'rgba(6, 182, 212, 0)'
+      : 'rgba(249, 115, 22, 0)';
+  const coreFill = isSniper ? '#FEF2F2' : isRicochet ? '#ECFEFF' : '#FFEDD5';
+  const coreStroke = isSniper ? '#DC2626' : isRicochet ? '#0284C7' : '#C2410C';
+
+  // Faint ricochet line if trail has bounce vertices
   ctx.save();
+  if (fizzling) {
+    ctx.globalAlpha = flicker;
+  }
   if (bullet.trail && bullet.trail.length > 1) {
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = isRicochet
+      ? 'rgba(103, 232, 249, 0.34)'
+      : isSniper
+        ? 'rgba(252, 165, 165, 0.34)'
+        : 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = isSniper ? 2.6 : 2.2;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
@@ -2135,36 +2538,52 @@ function drawBullet(ctx: CanvasRenderingContext2D, bullet: EntityState): void {
   ctx.translate(bullet.x, bullet.y);
   ctx.rotate(angle);
 
-  // Short tapered motion trail
-  const tailGrad = ctx.createLinearGradient(-r * 4.5, 0, 0, 0);
-  tailGrad.addColorStop(0, 'rgba(251, 146, 60, 0)');
-  tailGrad.addColorStop(0.7, 'rgba(251, 146, 60, 0.72)');
+  // Tapered motion trail
+  const tailGrad = ctx.createLinearGradient(-tailLen, 0, 0, 0);
+  tailGrad.addColorStop(0, tailEndColor);
+  tailGrad.addColorStop(0.7, tailMidColor);
   tailGrad.addColorStop(1, 'rgba(255, 255, 255, 0.95)');
   ctx.fillStyle = tailGrad;
   ctx.beginPath();
-  ctx.moveTo(-r * 4.5, 0);
-  ctx.lineTo(0, -r * 0.85);
-  ctx.lineTo(0, r * 0.85);
+  ctx.moveTo(-tailLen, 0);
+  ctx.lineTo(0, -r * (isSniper ? 0.72 : 0.85));
+  ctx.lineTo(0, r * (isSniper ? 0.72 : 0.85));
   ctx.closePath();
   ctx.fill();
 
-  // Warm glowing metallic-orange shell
-  const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, r * 2.2);
+  // Glowing shell aura
+  const glowR = r * (isSniper ? 2.8 : 2.2);
+  const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, glowR);
   glow.addColorStop(0, '#FFFFFF');
-  glow.addColorStop(0.4, '#FB923C');
-  glow.addColorStop(1, 'rgba(249, 115, 22, 0)');
+  glow.addColorStop(0.4, glowMidColor);
+  glow.addColorStop(1, glowOuterColor);
   ctx.fillStyle = glow;
   ctx.beginPath();
-  ctx.arc(0, 0, r * 2.2, 0, Math.PI * 2);
+  ctx.arc(0, 0, glowR, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = '#FFEDD5';
-  ctx.strokeStyle = '#C2410C';
+  ctx.fillStyle = coreFill;
+  ctx.strokeStyle = coreStroke;
   ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.arc(0, 0, r * 0.9, 0, Math.PI * 2);
+  if (isSniper) {
+    ctx.ellipse(0, 0, r * 1.45, r * 0.78, 0, 0, Math.PI * 2);
+  } else {
+    ctx.arc(0, 0, r * 0.9, 0, Math.PI * 2);
+  }
   ctx.fill();
   ctx.stroke();
+
+  if (fizzling) {
+    ctx.fillStyle = glowMidColor;
+    for (let spark = 0; spark < 3; spark++) {
+      const dist = 7 + spark * 5;
+      ctx.globalAlpha = flicker * (1 - spark * 0.25);
+      ctx.beginPath();
+      ctx.arc(-dist, (spark - 1) * 1.4, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
 
   ctx.restore();
 }
@@ -2754,21 +3173,35 @@ export function drawArena(
 
   if (snapshot.mode === 'royale') {
     ctx.save();
-    particles.spawnFromEvents(snapshot.events, snapshot.mode);
-    drawRoyale(ctx, snapshot, localPlayerId, players, atlas, (entity, player) => {
-      const ownerId = entity.ownerId ?? entity.id;
-      const emote = tankEmotes?.get(ownerId) ?? tankEmotes?.get(entity.id);
-      drawTank(
-        ctx,
-        entity,
-        player,
-        ownerId === localPlayerId,
-        dtSec,
-        victoryDance,
-        emote
-      );
-    }, dtSec);
-    particles.updateAndDraw(ctx, dtSec);
+    drawRoyale(
+      ctx,
+      snapshot,
+      localPlayerId,
+      players,
+      atlas,
+      {
+        drawTank: (entity, player) => {
+          const ownerId = entity.ownerId ?? entity.id;
+          const emote = tankEmotes?.get(ownerId) ?? tankEmotes?.get(entity.id);
+          drawTank(
+            ctx,
+            entity,
+            player,
+            ownerId === localPlayerId,
+            dtSec,
+            victoryDance,
+            emote
+          );
+        },
+        drawBullet: (bullet) => drawBullet(ctx, bullet),
+        drawRotators: (rotators, theme) => drawRotators(ctx, rotators, atlas, theme),
+        drawShortcutGates: (gates, now) => drawShortcutGates(ctx, gates, now),
+        drawVictoryCrown: (centerY, alpha) => drawVictoryCrown(ctx, centerY, alpha),
+        drawScorches: skidMarks ? () => skidMarks.drawRoyaleScorches(ctx) : undefined,
+        updateAndDrawParticles: (dt) => particles.updateAndDraw(ctx, dt),
+      },
+      dtSec
+    );
     ctx.restore();
     return;
   }
