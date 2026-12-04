@@ -1,3 +1,5 @@
+import type { GameModeId } from './types.js';
+
 export const ARENA_WIDTH = 1280;
 export const ARENA_HEIGHT = 720;
 export const PHYSICS_TICK_HZ = 60;
@@ -5,7 +7,50 @@ export const PHYSICS_TICK_MS = 1000 / PHYSICS_TICK_HZ;
 export const SERVER_TICK_HZ = 30;
 export const SERVER_TICK_MS = 1000 / SERVER_TICK_HZ;
 export const MAX_PLAYERS = 6;
+export const ROYALE_MAX_PLAYERS = 10;
+export const ROYALE_WIDTH = 3400;
+export const ROYALE_HEIGHT = 2200;
 export const MIN_PLAYERS = 2;
+
+export function getMaxPlayersForMode(mode: GameModeId): number {
+  return mode === 'royale' ? ROYALE_MAX_PLAYERS : MAX_PLAYERS;
+}
+
+export const ROYALE_CONFIG = {
+  width: ROYALE_WIDTH,
+  height: ROYALE_HEIGHT,
+  normalBulletRange: 800,
+  sniperBulletRange: 1850,
+  sniperSpeedMultiplier: 1.85,
+  sniperLaserBouncePreviewPx: 185,
+  sniperStationaryLockMs: 1000,
+  sniperRadarRevealMs: 4000,
+  normalShotRadarRange: 950,
+  normalShotRadarMs: 1100,
+  reloadDurationMs: 3200,
+  killReloadCapMs: 1500,
+  killSpeedBoostMs: 1200,
+  bushProximityRevealPx: 115,
+  bushFireRevealMs: 1500,
+  empArmDelayMs: 1200,
+  empTriggerRadius: 34,
+  empBlastRadius: 110,
+  empSlowFactor: 0.4,
+  empSlowDurationMs: 3000,
+  empReloadFreezeMs: 1000,
+  decoyLaunchDist: 420,
+  decoyDurationMs: 3500,
+  barrelFuseMs: 400,
+  barrelBlastRadius: 145,
+  overheatKillMs: 3000,
+  overheatCoolRate: 1.6,
+  supplyDropIntervalMs: 24000,
+  supplyDropTelegraphMs: 4000,
+  lateGamePulseThreshold: 3,
+  lateGamePulseIntervalMs: 10000,
+  lateGamePulseDurationMs: 1800,
+  spawnProtectionMs: 2500,
+} as const;
 
 export const PLAYER_COLORS = [
   '#DC2626', // Crimson Red
@@ -206,6 +251,7 @@ export interface RoomSettings {
   raceTrack: RaceTrackId;
   raceHandling: RaceHandlingPreset;
   raceTotalLaps: number;
+  royaleReloadMs?: TankReloadMs;
 }
 
 export const DEFAULT_ROOM_SETTINGS: RoomSettings = {

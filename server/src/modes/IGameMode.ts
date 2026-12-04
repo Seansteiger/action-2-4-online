@@ -6,6 +6,7 @@ export interface IGameMode {
   removePlayer(playerId: string): void;
   step(dtMs: number): GameEvent[];
   getSnapshot(tick: number, phase: RoomPhase, countdownSec: number): GameSnapshot;
+  getSnapshotForPlayer?(viewerId: string, baseSnapshot: GameSnapshot): GameSnapshot;
   isGameOver(): { over: boolean; winnerText?: string };
   destroy(): void;
 }

@@ -10,12 +10,14 @@ const DOWN_KEYS = new Set(['KeyS', 'ArrowDown']);
 const LEFT_KEYS = new Set(['KeyA', 'ArrowLeft']);
 const RIGHT_KEYS = new Set(['KeyD', 'ArrowRight']);
 const ACTION_KEYS = new Set(['Space', 'Enter', 'NumpadEnter']);
+const GADGET_KEYS = new Set(['KeyE', 'ShiftLeft', 'ShiftRight']);
 const GAME_KEYS = new Set([
   ...UP_KEYS,
   ...DOWN_KEYS,
   ...LEFT_KEYS,
   ...RIGHT_KEYS,
   ...ACTION_KEYS,
+  ...GADGET_KEYS,
 ]);
 
 const SOCCER_KB_MIN_POWER = 0.3;
@@ -80,9 +82,11 @@ export class InputManager {
   private virtualTankThrottle = 0;
   private virtualRaceSteer = 0;
   private virtualAction = false;
+  private virtualGadget = false;
   private lastSentMoveX = 0;
   private lastSentMoveY = 0;
   private lastSentAction = false;
+  private lastSentGadget = false;
   private predictedTankAngle: number | undefined = undefined;
 
   private soccerAimAngle: number | undefined = undefined;
@@ -152,6 +156,7 @@ export class InputManager {
     this.virtualTankThrottle = 0;
     this.virtualRaceSteer = 0;
     this.virtualAction = false;
+    this.virtualGadget = false;
     this.soccerAimAngle = undefined;
     this.soccerAimPower = 0;
     this.pendingFlick = null;
@@ -216,6 +221,11 @@ export class InputManager {
 
   setVirtualAction(active: boolean): void {
     this.virtualAction = Boolean(active);
+    this.flushIfInputChanged();
+  }
+
+  setVirtualGadget(active: boolean): void {
+    this.virtualGadget = Boolean(active);
     this.flushIfInputChanged();
   }
 
@@ -310,7 +320,7 @@ export class InputManager {
   }
 
   getCurrentInput(): Omit<PlayerInput, 'seq'> {
-    if (this.mode === 'tank') {
+    if (this.mode === 'tank' || this.mode === 'royale') {
       const kb = this.getKeyboardAxes();
       const { moveX, moveY } = this.getCurrentTankInput();
       const action = kb.action || this.virtualAction;
@@ -319,6 +329,9 @@ export class InputManager {
         moveX,
         moveY,
         action,
+        ...(this.mode === 'royale'
+          ? { gadget: this.virtualGadget || [...GADGET_KEYS].some((key) => this.pressedKeys.has(key)) }
+          : {}),
         ...(this.predictedTankAngle !== undefined
           ? {
               desiredAngle: this.predictedTankAngle,
@@ -463,6 +476,7 @@ export class InputManager {
     this.virtualTankThrottle = 0;
     this.virtualRaceSteer = 0;
     this.virtualAction = false;
+    this.virtualGadget = false;
     this.soccerAimAngle = undefined;
     this.soccerAimPower = 0;
     this.pendingFlick = null;
@@ -484,7 +498,8 @@ export class InputManager {
       actionTriggered ||
       current.moveX !== this.lastSentMoveX ||
       current.moveY !== this.lastSentMoveY ||
-      current.action !== this.lastSentAction
+      current.action !== this.lastSentAction ||
+      Boolean(current.gadget) !== this.lastSentGadget
     ) {
       this.emitInput(current);
     }
@@ -495,6 +510,7 @@ export class InputManager {
     this.lastSentMoveX = current.moveX;
     this.lastSentMoveY = current.moveY;
     this.lastSentAction = current.action;
+    this.lastSentGadget = Boolean(current.gadget);
     this.seq += 1;
     socketClient.sendInput({
       seq: this.seq,

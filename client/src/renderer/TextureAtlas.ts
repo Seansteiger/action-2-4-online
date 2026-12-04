@@ -6,6 +6,9 @@ import {
   SOCCER_CONFIG,
   SOCCER_GOAL_HEIGHTS,
   TANK_MAPS,
+  ROYALE_OBSTACLES,
+  ROYALE_RIM_VERTICES,
+  ROYALE_WATER_ZONES,
   type GameModeId,
   type RaceTrackId,
   type SoccerGoalSize,
@@ -43,6 +46,7 @@ export class TextureAtlas {
   private readonly tankFloors = new Map<string, HTMLCanvasElement>();
   private readonly soccerFloors = new Map<string, HTMLCanvasElement>();
   private readonly raceFloors = new Map<string, HTMLCanvasElement>();
+  private royaleTiles: HTMLCanvasElement[] | null = null;
 
   constructor(ctx: CanvasRenderingContext2D) {
     this.sandPattern = this.buildSandPattern(ctx);
@@ -52,6 +56,86 @@ export class TextureAtlas {
     this.woodPattern = this.buildWoodPattern(ctx);
     this.grassPattern = this.buildGrassPattern(ctx);
     this.asphaltPattern = this.buildAsphaltPattern(ctx);
+  }
+
+  public getRoyaleTileCanvases(): HTMLCanvasElement[] {
+    if (this.royaleTiles) return this.royaleTiles;
+    const tiles: HTMLCanvasElement[] = [];
+    for (let tileY = 0; tileY < 2; tileY++) {
+      for (let tileX = 0; tileX < 2; tileX++) {
+        const canvas = makeOffscreen(1700, 1100);
+        const context = canvas?.getContext('2d');
+        if (!canvas || !context) continue;
+        const worldX = tileX * 1700;
+        const worldY = tileY * 1100;
+        context.fillStyle = tileY === 0 ? (tileX === 0 ? '#C58D56' : '#59616A') : (tileX === 0 ? '#397450' : '#D8A94F');
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        if (tileY === 0 && tileX === 1) {
+          context.strokeStyle = 'rgba(20,25,30,0.28)';
+          context.lineWidth = 2;
+          for (let x = 0; x < canvas.width; x += 64) {
+            context.beginPath(); context.moveTo(x, 0); context.lineTo(x, canvas.height); context.stroke();
+          }
+          for (let y = 0; y < canvas.height; y += 64) {
+            context.beginPath(); context.moveTo(0, y); context.lineTo(canvas.width, y); context.stroke();
+          }
+        } else {
+          const rng = createSeededRng(711 + tileY * 5 + tileX);
+          context.fillStyle = 'rgba(255,235,180,0.12)';
+          for (let i = 0; i < 900; i++) {
+            context.beginPath();
+            context.arc(rng() * 1700, rng() * 1100, 0.6 + rng() * 1.8, 0, Math.PI * 2);
+            context.fill();
+          }
+        }
+        if (tileY === 1 && tileX === 0) {
+          for (const zone of ROYALE_WATER_ZONES) {
+            context.beginPath();
+            zone.points.forEach((point, index) => {
+              const x = point.x - worldX, y = point.y - worldY;
+              if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+            });
+            context.closePath();
+            context.fillStyle = 'rgba(22,190,190,0.58)';
+            context.fill();
+            context.strokeStyle = 'rgba(153,246,228,0.7)';
+            context.lineWidth = 5;
+            context.stroke();
+          }
+        }
+        for (const obstacle of ROYALE_OBSTACLES) {
+          if (!obstacle.points.some((point) => point.x >= worldX - 100 && point.x <= worldX + 1800 && point.y >= worldY - 100 && point.y <= worldY + 1200)) continue;
+          context.beginPath();
+          obstacle.points.forEach((point, index) => {
+            const x = point.x - worldX, y = point.y - worldY;
+            if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+          });
+          context.closePath();
+          context.fillStyle = obstacle.style === 'steel' ? '#333B45' : obstacle.style === 'ruin' ? '#6C6655' : obstacle.style === 'crystal' ? '#7554A6' : obstacle.style === 'citadel' ? '#514B46' : '#9A5941';
+          context.fill();
+          context.strokeStyle = 'rgba(255,238,205,0.42)';
+          context.lineWidth = 5;
+          context.stroke();
+        }
+        context.save();
+        context.translate(-worldX, -worldY);
+        context.beginPath();
+        ROYALE_RIM_VERTICES.forEach((point, index) => {
+          if (index === 0) context.moveTo(point.x, point.y); else context.lineTo(point.x, point.y);
+        });
+        context.closePath();
+        context.strokeStyle = '#584034';
+        context.lineWidth = 26;
+        context.stroke();
+        context.strokeStyle = '#D5A36B';
+        context.lineWidth = 7;
+        context.stroke();
+        context.restore();
+        tiles.push(canvas);
+      }
+    }
+    this.royaleTiles = tiles;
+    return tiles;
   }
 
   private buildSlatePattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {

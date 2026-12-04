@@ -7,6 +7,17 @@ import {
   buildTaperedCapsuleVertices,
   collideCirclePolygon,
   DEFAULT_ROOM_SETTINGS,
+  ROYALE_CONFIG,
+  ROYALE_BOOST_STRIPS,
+  ROYALE_GATES,
+  ROYALE_INITIAL_BARRELS,
+  ROYALE_INITIAL_CRATES,
+  ROYALE_MAX_PLAYERS,
+  ROYALE_OBSTACLES,
+  ROYALE_RIM_VERTICES,
+  ROYALE_ROTATORS,
+  ROYALE_SPAWNS,
+  buildRimWallPolygons,
   DEFAULT_TANK_CUSTOMIZATION,
   MAX_PLAYERS,
   distanceToTrackCenterline,
@@ -21,12 +32,14 @@ import {
   SOCCER_GOAL_HEIGHTS,
   SOCCER_CONFIG,
   SOCKET_EVENTS,
+  traceSniperLaser,
   TANK_CONFIG,
   TANK_DEFAULT_SPEED,
   TANK_MAPS,
   type EntityState,
   type GameSnapshot,
   type PlayerInfo,
+  type PlayerInput,
   type RaceTrackId,
   type RoomSettings,
   type RoomState,
@@ -41,6 +54,7 @@ import { TankBotAI } from './TankBotAI.js';
 import { RaceMode } from './modes/RaceMode.js';
 import { SoccerMode } from './modes/SoccerMode.js';
 import { TankMode } from './modes/TankMode.js';
+import { RoyaleMode } from './modes/RoyaleMode.js';
 
 function makePlayers(count = 2): PlayerInfo[] {
   const colors = ['#E63946', '#1D4ED8', '#15803D', '#EAB308', '#EA580C', '#9333EA'];
@@ -2367,6 +2381,443 @@ function testColorsAndTankCustomization(): void {
   console.log('[PASS] 20 Colors & Tank Customization: RoomManager validation, partial merge, bot presets & snapshot propagation verified');
 }
 
+function testRoyaleRoomCapacity(): void {
+  const mocks = createMockServer();
+  const manager = new RoomManager(mocks.io);
+  manager.createRoom('royale-host', 'Host');
+  manager.selectMode('royale-host', 'royale');
+  const code = mocks.roomStates.at(-1)!.code;
+  for (let i = 0; i < ROYALE_MAX_PLAYERS - 1; i++) manager.addBot('royale-host');
+  assert.equal(mocks.roomStates.at(-1)!.players.length, 10);
+  manager.joinRoom('royale-guest', code, 'Guest');
+  assert.equal(mocks.roomStates.at(-1)!.players.length, 10);
+  assert.match(mocks.errors.at(-1) ?? '', /maximum 10/);
+  manager.selectMode('royale-host', 'tank');
+  assert.equal(mocks.roomStates.at(-1)!.mode, 'tank');
+  assert.equal(mocks.roomStates.at(-1)!.players.length, MAX_PLAYERS);
+
+  const humanMocks = createMockServer();
+  const humanManager = new RoomManager(humanMocks.io);
+  humanManager.createRoom('human-host', 'Host');
+  humanManager.selectMode('human-host', 'royale');
+  const humanCode = humanMocks.roomStates.at(-1)!.code;
+  for (let i = 0; i < 6; i++) humanManager.joinRoom(`human-${i}`, humanCode, `Human ${i}`);
+  for (let i = 0; i < 3; i++) humanManager.addBot('human-host');
+  humanManager.selectMode('human-host', 'tank');
+  assert.equal(humanMocks.roomStates.at(-1)!.mode, 'royale');
+  assert.match(humanMocks.errors.at(-1) ?? '', /Remove extra players/);
+  console.log('[PASS] Royale room capacity: ten-player cap, bot trimming, and human overflow rejection');
+}
+
+function testRoyaleMapAndSniperTrace(): void {
+  const inside = (point: Vec2): boolean => {
+    let contained = false;
+    for (let i = 0, j = ROYALE_RIM_VERTICES.length - 1; i < ROYALE_RIM_VERTICES.length; j = i++) {
+      const a = ROYALE_RIM_VERTICES[i], b = ROYALE_RIM_VERTICES[j];
+      if ((a.y > point.y) !== (b.y > point.y) &&
+        point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x) contained = !contained;
+    }
+    return contained;
+  };
+  const segmentDistance = (point: Vec2, a: Vec2, b: Vec2): number => {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const t = Math.max(0, Math.min(1, ((point.x-a.x)*dx+(point.y-a.y)*dy)/(dx*dx+dy*dy)));
+    return Math.hypot(point.x-a.x-dx*t,point.y-a.y-dy*t);
+  };
+  const polygonDistance = (point: Vec2, polygon: ReadonlyArray<Vec2>): number => {
+    if (pointInConvexPoly(point.x,point.y,polygon)) return 0;
+    return Math.min(...polygon.map((a,i)=>segmentDistance(point,a,polygon[(i+1)%polygon.length])));
+  };
+  assert.equal(ROYALE_SPAWNS.length, 10);
+  assert.ok(ROYALE_SPAWNS.every(inside), 'Every Royale spawn must be within the rim');
+  const rimWalls = buildRimWallPolygons(ROYALE_RIM_VERTICES);
+  const gear = ROYALE_ROTATORS[0];
+  const gearRadius = Math.hypot(130, 130) + 18;
+  for (const spawn of ROYALE_SPAWNS) {
+    const staticClearance = [...rimWalls, ...ROYALE_OBSTACLES.map((obstacle) => obstacle.points)]
+      .reduce((clearance, polygon) => Math.min(clearance, polygonDistance(spawn, polygon)), Infinity);
+    assert.ok(staticClearance >= 42, `Spawn clearance from walls below 42px: ${JSON.stringify(spawn)} (${staticClearance})`);
+    assert.ok(Math.hypot(spawn.x-gear.pivot.x,spawn.y-gear.pivot.y)-gearRadius >= 42, 'Spawn overlaps Foundry Gear');
+    for (const gate of ROYALE_GATES) assert.ok(polygonDistance(spawn,gate.polygon)>=42,'Spawn overlaps a Citadel gate');
+    for (const crate of ROYALE_INITIAL_CRATES) assert.ok(Math.hypot(spawn.x-crate.x,spawn.y-crate.y)-crate.size/Math.SQRT2>=42,'Spawn overlaps a crate');
+    for (const barrel of ROYALE_INITIAL_BARRELS) assert.ok(Math.hypot(spawn.x-barrel.x,spawn.y-barrel.y)-barrel.radius>=42,'Spawn overlaps a barrel');
+  }
+  const trace = traceSniperLaser(0,0,0,ROYALE_CONFIG.sniperBulletRange,ROYALE_CONFIG.sniperLaserBouncePreviewPx,[
+    [{x:100,y:-100},{x:120,y:-100},{x:120,y:100},{x:100,y:100}],
+  ]);
+  assert.equal(trace.segments.length,2,'A reflected sniper ray should include its preview stub');
+  assert.equal(trace.hitPoint?.x,100);
+  assert.ok(Math.abs(Math.hypot(trace.segments[1].x2-trace.segments[1].x1,trace.segments[1].y2-trace.segments[1].y1)-185)<0.01);
+  console.log('[PASS] Scorched Basin geometry: rim, 10 clear spawns, and shared reflected sniper laser');
+}
+
+function testRoyaleBotSimulation(): void {
+  const { io } = createMockServer();
+  const bots = makePlayers(ROYALE_MAX_PLAYERS).map((player) => ({ ...player, isBot: true }));
+  const loop = new GameLoop(io, 'ROY', 'royale', bots, makeTankSettings());
+  const initial = loop.stepHeadlessForTest(1)!;
+  const final = loop.stepHeadlessForTest(400)!;
+  assert.equal(final.mode, 'royale');
+  assert.equal(final.entities.filter((entity) => entity.kind === 'tank').length, ROYALE_MAX_PLAYERS);
+  assert.ok(final.royaleState);
+  assert.ok(final.royaleState!.zone.phaseTimeLeftSec < initial.royaleState!.zone.phaseTimeLeftSec);
+  for (const entity of final.entities) {
+    assert.ok(Number.isFinite(entity.x) && Number.isFinite(entity.y));
+    assert.ok(Number.isFinite(entity.vx) && Number.isFinite(entity.vy));
+  }
+  const telegraph = loop.stepHeadlessForTest(250)!.royaleState!.supplyTelegraphs[0];
+  assert.ok(telegraph, 'The first supply drop should telegraph before landing');
+  assert.equal(telegraph.x, 1700);
+  assert.equal(telegraph.y, 1100);
+  const landed = loop.stepHeadlessForTest(250)!.royaleState!;
+  assert.ok(landed.pickups.some((pickup) => pickup.isSupplyDrop), 'The telegraphed supply drop should land');
+  loop.destroy();
+  console.log('[PASS] Royale headless simulation: ten bots, storm progression, supply telegraph, and finite snapshots');
+}
+
+interface RoyaleDebugTank {
+  player: PlayerInfo;
+  body: Matter.Body;
+  alive: boolean;
+  angle: number;
+  input: PlayerInput;
+  reloadMs: number;
+  driveVx: number;
+  driveVy: number;
+  kills: number;
+  shotsFired: number;
+  hits: number;
+  bankKills: number;
+  bodyInWorld: boolean;
+  sniper: boolean;
+  ricochet: boolean;
+  gadget: 'emp_mine' | 'decoy_flare' | null;
+  stationaryMs: number;
+  fireRevealMs: number;
+  empSlowMs: number;
+  empFreezeMs: number;
+  spawnProtectMs: number;
+  overheat: number;
+}
+
+interface RoyaleDebugBullet {
+  id: string;
+  ownerId: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  bounces: number;
+  maxBounces: number;
+  segmentDist: number;
+  maxSegmentDist: number;
+  piercesLeft: number;
+  ageMs: number;
+  seamDebounceMs: number;
+  kind: 'normal' | 'sniper' | 'ricochet';
+}
+
+interface RoyaleDebugInternals {
+  engine: Matter.Engine;
+  tanks: Map<string, RoyaleDebugTank>;
+  bullets: RoyaleDebugBullet[];
+  crates: Array<{ id: string; x: number; y: number; size: number; angle: number; body: Matter.Body }>;
+  barrels: Array<{ id: string; x: number; y: number; radius: number; fuseMs: number; fusePct: number; body: Matter.Body }>;
+  mines: Array<{ id: string; ownerId: string; x: number; y: number; armed: boolean; armPct: number; armMs: number }>;
+  pings: Array<{ id: string; x: number; y: number; kind: string; ttlMs: number; maxTtlMs: number; ownerId?: string }>;
+  wallPolys: Vec2[][];
+  zone: { currentX: number; currentY: number; currentRadius: number; nextX: number; nextY: number; nextRadius: number; phase: number; shrinking: boolean; phaseTimeLeftSec: number };
+  phaseStartX: number;
+  phaseStartY: number;
+  phaseStartRadius: number;
+  zoneTimerMs: number;
+  rotators: { step(dtSec: number, bodies: Matter.Body[], radius: number, bounds: { width: number; height: number; border: number }): void } | null;
+  useGadget(tank: RoyaleDebugTank): void;
+  fire(tank: RoyaleDebugTank): void;
+  stepBullets(dtMs: number): void;
+  stepObjects(dtMs: number): void;
+  stepTanks(dtMs: number): void;
+  stepMinesAndDecoys(dtMs: number): void;
+  advanceZone(dtMs: number): void;
+  eliminate(tank: RoyaleDebugTank, shooterId: string | null, cause?: string, bullet?: RoyaleDebugBullet): void;
+}
+
+function makeRoyaleMode(count = 3): { mode: RoyaleMode; debug: RoyaleDebugInternals } {
+  const mode = new RoyaleMode();
+  mode.init(makePlayers(count));
+  const debug = mode as unknown as RoyaleDebugInternals;
+  for (const [index, tank] of [...debug.tanks.values()].entries()) {
+    Matter.Body.setPosition(tank.body, { x: 900 + index * 400, y: 1700 });
+    Matter.Body.setVelocity(tank.body, { x: 0, y: 0 });
+    tank.driveVx = 0;
+    tank.driveVy = 0;
+    tank.spawnProtectMs = 0;
+  }
+  return { mode, debug };
+}
+
+function testRoyaleCombatAndCleanup(): void {
+  const { mode, debug } = makeRoyaleMode();
+  const shooter = debug.tanks.get('p1')!;
+  const victim = debug.tanks.get('p2')!;
+  shooter.reloadMs = 3000;
+  shooter.ricochet = true;
+  debug.fire(shooter);
+  assert.equal(shooter.ricochet, false, 'Super Ricochet must be consumed by its shot');
+  assert.equal(debug.bullets.at(-1)?.maxBounces, 3);
+
+  const bodyCount = Matter.Composite.allBodies(debug.engine.world).length;
+  debug.eliminate(victim, shooter.player.id, undefined, debug.bullets.at(-1));
+  assert.equal(victim.bodyInWorld, false);
+  assert.equal(Matter.Composite.allBodies(debug.engine.world).length, bodyCount - 1);
+  assert.ok(shooter.reloadMs <= ROYALE_CONFIG.killReloadCapMs);
+  assert.ok(shooter.kills === 1 && shooter.bankKills === 0);
+  assert.ok(mode.getSnapshot(1, 'playing', 0).events.some((event) => event.type === 'explosion'));
+  const stats = mode.getSnapshot(1, 'playing', 0).matchStats?.[shooter.player.id];
+  assert.equal(stats?.shotsFired, 1);
+  assert.equal(stats?.kills, 1);
+  mode.destroy();
+
+  const range = makeRoyaleMode();
+  for (const tank of range.debug.tanks.values()) Matter.Body.setPosition(tank.body, { x: tank.body.position.x, y: 1200 });
+  range.debug.bullets.push({
+    id: 'open-range', ownerId: 'p1', x: 1000, y: 1700, vx: 800, vy: 0,
+    bounces: 0, maxBounces: 1, segmentDist: 0, maxSegmentDist: 800,
+    piercesLeft: 0, ageMs: 0, seamDebounceMs: 0, kind: 'normal',
+  });
+  for (let i = 0; i < 19; i++) range.debug.stepBullets(50);
+  assert.ok(range.debug.bullets[0]?.segmentDist > 740 && range.debug.bullets[0]?.segmentDist < 800);
+  range.debug.stepBullets(50);
+  assert.equal(range.debug.bullets.length, 0, 'Open-space normal shot should expire at 800px');
+  range.mode.destroy();
+
+  const bounce = makeRoyaleMode();
+  for (const tank of bounce.debug.tanks.values()) Matter.Body.setPosition(tank.body, { x: tank.body.position.x, y: 1200 });
+  bounce.debug.bullets.push({
+    id: 'bounce-range', ownerId: 'p1', x: 450, y: 350, vx: 800, vy: 0,
+    bounces: 0, maxBounces: 1, segmentDist: 0, maxSegmentDist: 800,
+    piercesLeft: 0, ageMs: 0, seamDebounceMs: 0, kind: 'normal',
+  });
+  for (let i = 0; i < 2; i++) bounce.debug.stepBullets(50);
+  assert.ok(bounce.debug.bullets[0]?.bounces === 1, JSON.stringify(bounce.debug.bullets[0] ?? null));
+  bounce.debug.bullets[0].x = 1000;
+  bounce.debug.bullets[0].y = 1700;
+  bounce.debug.bullets[0].vx = 800;
+  bounce.debug.bullets[0].vy = 0;
+  assert.ok(bounce.debug.bullets[0].segmentDist < 800, 'Bounce should reset segment range');
+  for (let i = 0; i < 19 && bounce.debug.bullets.length > 0; i++) bounce.debug.stepBullets(50);
+  bounce.debug.stepBullets(50);
+  assert.equal(bounce.debug.bullets.length, 0, `Bounced shot should expire after its reset segment: ${JSON.stringify(bounce.debug.bullets[0] ?? null)}`);
+  bounce.mode.destroy();
+  console.log('[PASS] Royale combat: ricochet single-use, bounce-reset range, kill reload cap, stats, and body cleanup');
+}
+
+function testRoyaleSniperAndGadgets(): void {
+  const { mode, debug } = makeRoyaleMode();
+  const sniper = debug.tanks.get('p1')!;
+  const nearby = debug.tanks.get('p2')!;
+  const distant = debug.tanks.get('p3')!;
+  Matter.Body.setPosition(sniper.body, { x: 700, y: 1600 });
+  Matter.Body.setPosition(nearby.body, { x: 1700, y: 1600 });
+  Matter.Body.setPosition(distant.body, { x: 2700, y: 1600 });
+  sniper.sniper = true;
+  debug.stepTanks(1000);
+  assert.equal(mode.getSnapshot(1, 'playing', 0).entities.find((entity) => entity.ownerId === sniper.player.id)?.sniperAimLocked, true);
+  sniper.input.moveY = 1;
+  debug.stepTanks(16);
+  assert.equal(mode.getSnapshot(1, 'playing', 0).entities.find((entity) => entity.ownerId === sniper.player.id)?.sniperAimLocked, false);
+  sniper.input.moveY = 0;
+  debug.stepTanks(1000);
+  debug.fire(sniper);
+  const snapshot = mode.getSnapshot(2, 'playing', 0);
+  assert.equal(snapshot.royaleState?.radarPings.some((ping) => ping.kind === 'sniper' && ping.ttlMs === 4000), true);
+  assert.equal(mode.getSnapshotForPlayer(nearby.player.id, snapshot).royaleState?.radarPings.some((ping) => ping.kind === 'sniper'), true);
+  assert.equal(mode.getSnapshotForPlayer(distant.player.id, snapshot).royaleState?.radarPings.some((ping) => ping.kind === 'sniper'), false);
+
+  sniper.gadget = 'emp_mine';
+  debug.useGadget(sniper);
+  debug.stepMinesAndDecoys(ROYALE_CONFIG.empArmDelayMs);
+  assert.equal(debug.mines[0]?.armed, true);
+  Matter.Body.setPosition(nearby.body, { x: debug.mines[0].x + 20, y: debug.mines[0].y });
+  debug.stepMinesAndDecoys(16);
+  assert.ok(nearby.empSlowMs > 0 && nearby.empFreezeMs > 0);
+  nearby.reloadMs = 2000;
+  debug.stepTanks(500);
+  assert.equal(nearby.reloadMs, 2000, 'EMP should freeze reload');
+
+  sniper.gadget = 'decoy_flare';
+  debug.useGadget(sniper);
+  assert.ok(debug.pings.some((ping) => ping.kind === 'decoy'));
+  mode.destroy();
+  console.log('[PASS] Royale sniper and gadgets: stationary lock, radar range, mine arming/slow/reload freeze, and decoy ping');
+}
+
+function testRoyaleWorldMechanics(): void {
+  const { mode, debug } = makeRoyaleMode();
+  for (const tank of debug.tanks.values()) Matter.Body.setPosition(tank.body, { x: tank.body.position.x, y: 1200 });
+  const crate = debug.crates[0];
+  crate.x = 1060;
+  crate.y = 1700;
+  Matter.Body.setPosition(crate.body, { x: crate.x, y: crate.y });
+  debug.bullets.push({
+    id: 'sniper-pierce', ownerId: 'p1', x: 1000, y: 1700, vx: 1850, vy: 0,
+    bounces: 0, maxBounces: 1, segmentDist: 0, maxSegmentDist: ROYALE_CONFIG.sniperBulletRange,
+    piercesLeft: 1, ageMs: 0, seamDebounceMs: 0, kind: 'sniper',
+  });
+  debug.stepBullets(50);
+  assert.equal(debug.crates.includes(crate), false, 'Sniper rounds must break crates');
+  assert.equal(debug.bullets.some((bullet) => bullet.id === 'sniper-pierce'), true, 'Sniper rounds must pierce one crate');
+  mode.destroy();
+
+  const mineMode = makeRoyaleMode();
+  const { mode: mineGame, debug: mines } = mineMode;
+  const mineOwner = mines.tanks.get('p1')!;
+  Matter.Body.setPosition(mineOwner.body, { x: 700, y: 1700 });
+  mineOwner.angle = 0;
+  mineOwner.gadget = 'emp_mine';
+  mines.useGadget(mineOwner);
+  mines.stepMinesAndDecoys(ROYALE_CONFIG.empArmDelayMs);
+  const armedMine = mines.mines[0];
+  assert.ok(armedMine?.armed);
+  for (const tank of mines.tanks.values()) Matter.Body.setPosition(tank.body, { x: tank.body.position.x, y: 1200 });
+  mines.bullets.push({
+    id: 'shoot-armed-mine', ownerId: 'p2', x: 600, y: 1700, vx: 800, vy: 0,
+    bounces: 0, maxBounces: 1, segmentDist: 0, maxSegmentDist: 800,
+    piercesLeft: 0, ageMs: 0, seamDebounceMs: 0, kind: 'normal',
+  });
+  mines.stepBullets(100);
+  assert.equal(mines.mines.includes(armedMine), false, 'A shot should detonate an armed mine early');
+  mineGame.destroy();
+
+  const barrelGame = makeRoyaleMode();
+  const barrel = barrelGame.debug.barrels[0];
+  const blastCrate = barrelGame.debug.crates.find((item) => item.x === 1340 && item.y === 520)!;
+  barrel.x = 1380;
+  barrel.y = 480;
+  Matter.Body.setPosition(barrel.body, { x: barrel.x, y: barrel.y });
+  for (const tank of barrelGame.debug.tanks.values()) Matter.Body.setPosition(tank.body, { x: tank.body.position.x, y: 1200 });
+  barrelGame.debug.bullets.push({
+    id: 'ignite-barrel', ownerId: 'p1', x: 1300, y: 480, vx: 800, vy: 0,
+    bounces: 0, maxBounces: 1, segmentDist: 0, maxSegmentDist: 800,
+    piercesLeft: 0, ageMs: 0, seamDebounceMs: 0, kind: 'normal',
+  });
+  barrelGame.debug.stepBullets(100);
+  assert.equal(barrel.fuseMs, ROYALE_CONFIG.barrelFuseMs);
+  barrelGame.debug.stepObjects(ROYALE_CONFIG.barrelFuseMs - 1);
+  assert.equal(barrelGame.debug.barrels.includes(barrel), true);
+  barrelGame.debug.stepObjects(1);
+  assert.equal(barrelGame.debug.barrels.includes(barrel), false);
+  assert.equal(barrelGame.debug.crates.includes(blastCrate), false, 'Barrel blast should shatter nearby crates');
+  assert.equal(barrelGame.mode.getSnapshot(1, 'playing', 0).events.some((event) => event.type === 'explosion'), true);
+  barrelGame.mode.destroy();
+
+  const stealth = makeRoyaleMode();
+  const viewer = stealth.debug.tanks.get('p1')!;
+  const bushTank = stealth.debug.tanks.get('p2')!;
+  Matter.Body.setPosition(viewer.body, { x: 2700, y: 1600 });
+  Matter.Body.setPosition(bushTank.body, { x: 750, y: 1630 });
+  stealth.mode.step(16);
+  let base = stealth.mode.getSnapshot(1, 'playing', 0);
+  assert.equal(base.entities.some((entity) => entity.ownerId === bushTank.player.id && entity.inBush), true);
+  assert.equal(stealth.mode.getSnapshotForPlayer(viewer.player.id, base).entities.some((entity) => entity.ownerId === bushTank.player.id), false);
+  Matter.Body.setPosition(viewer.body, { x: 850, y: 1630 });
+  base = stealth.mode.getSnapshot(2, 'playing', 0);
+  assert.equal(stealth.mode.getSnapshotForPlayer(viewer.player.id, base).entities.some((entity) => entity.ownerId === bushTank.player.id), true);
+  Matter.Body.setPosition(viewer.body, { x: 2700, y: 1600 });
+  stealth.debug.fire(bushTank);
+  stealth.mode.step(16);
+  base = stealth.mode.getSnapshot(3, 'playing', 0);
+  assert.equal(base.entities.find((entity) => entity.ownerId === bushTank.player.id)?.spotted, true);
+  assert.equal(stealth.mode.getSnapshotForPlayer(viewer.player.id, base).entities.some((entity) => entity.ownerId === bushTank.player.id), true);
+  stealth.mode.destroy();
+  console.log('[PASS] Royale world mechanics: sniper crate piercing, early mine detonation, barrel fuse/blast, and bush stealth/reveal');
+}
+
+function testRoyaleStormAndGear(): void {
+  const { mode, debug } = makeRoyaleMode();
+  debug.phaseStartX = 1600;
+  debug.phaseStartY = 1000;
+  debug.phaseStartRadius = 1300;
+  debug.zone.currentX = 1600;
+  debug.zone.currentY = 1000;
+  debug.zone.currentRadius = 1300;
+  debug.zone.nextX = 1800;
+  debug.zone.nextY = 1200;
+  debug.zone.nextRadius = 900;
+  debug.zoneTimerMs = 16000;
+  debug.advanceZone(8000);
+  assert.equal(debug.zone.currentX, 1700);
+  assert.equal(debug.zone.currentY, 1100);
+  assert.equal(debug.zone.currentRadius, 1100);
+
+  const tank = debug.tanks.get('p1')!;
+  Matter.Body.setPosition(tank.body, { x: ROYALE_ROTATORS[0].pivot.x, y: ROYALE_ROTATORS[0].pivot.y });
+  debug.rotators?.step(0.1, [tank.body], TANK_CONFIG.radius, { width: 3400, height: 2200, border: 0 });
+  assert.ok(tank.body.position.x > ARENA_WIDTH, 'Foundry sweep must use Royale world bounds, not Tank arena bounds');
+
+  debug.zone.currentX = tank.body.position.x;
+  debug.zone.currentY = tank.body.position.y;
+  debug.zone.currentRadius = 400;
+  tank.overheat = 0.5;
+  Matter.Body.setPosition(debug.tanks.get('p2')!.body, { x: tank.body.position.x, y: tank.body.position.y });
+  debug.stepTanks(500);
+  assert.ok(tank.overheat < 0.5, 'Overheat should cool inside the safe zone');
+  debug.zone.currentX = 0;
+  debug.zone.currentY = 0;
+  debug.zone.currentRadius = 1;
+  Matter.Body.setPosition(tank.body, { x: 900, y: 1700 });
+  debug.stepTanks(ROYALE_CONFIG.overheatKillMs);
+  assert.equal(tank.alive, false, 'Storm overheat should eliminate tanks after three seconds');
+  assert.equal(tank.bodyInWorld, false);
+  mode.destroy();
+  console.log('[PASS] Royale storm and gear: linear zone midpoint, Royale-bound gear sweep, safe-zone cooling, and overheat elimination');
+}
+
+function testRoyaleBulletSeamAndBoost(): void {
+  const bulletTest = makeRoyaleMode();
+  for (const tank of bulletTest.debug.tanks.values()) Matter.Body.setPosition(tank.body, { x: tank.body.position.x, y: 1200 });
+  bulletTest.debug.wallPolys.push(
+    ensureClockwise([{ x: 1050, y: 900 }, { x: 1084, y: 900 }, { x: 1084, y: 1100 }, { x: 1050, y: 1100 }]),
+    ensureClockwise([{ x: 1000, y: 900 }, { x: 1034, y: 900 }, { x: 1034, y: 1100 }, { x: 1000, y: 1100 }])
+  );
+  bulletTest.debug.bullets.push({
+    id: 'seam-wall-tunnel', ownerId: 'p1', x: 1040, y: 1000, vx: 1330, vy: 0,
+    bounces: 0, maxBounces: 3, segmentDist: 0, maxSegmentDist: ROYALE_CONFIG.sniperBulletRange,
+    piercesLeft: 0, ageMs: 0, seamDebounceMs: 0, kind: 'sniper',
+  });
+  bulletTest.debug.stepBullets(36);
+  const bullet = bulletTest.debug.bullets[0];
+  assert.ok(bullet, 'Bullet should remain alive after a debounced seam contact');
+  assert.equal(bullet.bounces, 1, 'Closely spaced wall contacts should count as one bounce');
+  assert.ok(bullet.x > 1037, `Bullet should be pushed out of the adjacent 34px wall (x=${bullet.x})`);
+  assert.ok(bullet.vx > 0, 'Bullet should reflect again when it contacts the adjacent wall during debounce');
+  assert.equal(
+    collideCirclePolygon(bullet.x, bullet.y, 3, bulletTest.debug.wallPolys[1]),
+    null,
+    'Bullet must not tunnel through or remain embedded in the adjacent wall'
+  );
+  bulletTest.mode.destroy();
+
+  const boostTest = makeRoyaleMode();
+  const groundTank = boostTest.debug.tanks.get('p1')!;
+  const boostedTank = boostTest.debug.tanks.get('p2')!;
+  const strip = ROYALE_BOOST_STRIPS[2];
+  Matter.Body.setPosition(groundTank.body, { x: 1800, y: 1800 });
+  Matter.Body.setPosition(boostedTank.body, { x: strip.x, y: strip.y });
+  for (const tank of [groundTank, boostedTank]) {
+    tank.angle = 0;
+    tank.input.moveY = 1;
+    tank.driveVx = 0;
+    tank.driveVy = 0;
+  }
+  boostTest.debug.stepTanks(16);
+  const groundSpeed = Math.hypot(groundTank.driveVx, groundTank.driveVy);
+  const boostSpeed = Math.hypot(boostedTank.driveVx, boostedTank.driveVy);
+  assert.ok(boostSpeed > groundSpeed * 2, `Boost strip should accelerate significantly faster (ground=${groundSpeed}, boost=${boostSpeed})`);
+  boostTest.mode.destroy();
+  console.log('[PASS] Royale bullet seam and boost: close wall collision stays debounced without tunneling, boost pad accelerates');
+}
+
 testTankTreadControls();
 testBulletBounceAndDestroy();
 testReloadTimer();
@@ -2394,4 +2845,12 @@ testXCutterSeamDebounce();
 testTankPlaylistStageRotation();
 testTankRandomStageRotation();
 testColorsAndTankCustomization();
+testRoyaleRoomCapacity();
+testRoyaleMapAndSniperTrace();
+testRoyaleBotSimulation();
+testRoyaleCombatAndCleanup();
+testRoyaleSniperAndGadgets();
+testRoyaleWorldMechanics();
+testRoyaleStormAndGear();
+testRoyaleBulletSeamAndBoost();
 console.log('ALL VERIFICATION CHECKS PASSED');

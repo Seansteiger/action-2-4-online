@@ -30,6 +30,7 @@ import {
   TextureAtlas,
   tracePolyPath,
 } from './TextureAtlas';
+import { drawRoyale } from './drawRoyale';
 
 export interface SoccerAimPreview {
   active: boolean;
@@ -2750,6 +2751,27 @@ export function drawArena(
 ): void {
   const nowMs = performance.now();
   const atlas = getAtlas(ctx);
+
+  if (snapshot.mode === 'royale') {
+    ctx.save();
+    particles.spawnFromEvents(snapshot.events, snapshot.mode);
+    drawRoyale(ctx, snapshot, localPlayerId, players, atlas, (entity, player) => {
+      const ownerId = entity.ownerId ?? entity.id;
+      const emote = tankEmotes?.get(ownerId) ?? tankEmotes?.get(entity.id);
+      drawTank(
+        ctx,
+        entity,
+        player,
+        ownerId === localPlayerId,
+        dtSec,
+        victoryDance,
+        emote
+      );
+    }, dtSec);
+    particles.updateAndDraw(ctx, dtSec);
+    ctx.restore();
+    return;
+  }
 
   const tankMapId = (snapshot.mapId as TankMapId | undefined) ?? 'rocks';
   const tankTheme: TankMapTheme | undefined =

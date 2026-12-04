@@ -24,6 +24,7 @@ import { useIsPortraitMobile } from './utils/displayMode';
 export default function App() {
   const [room, setRoom] = useState<RoomState | null>(null);
   const [snapshot, setSnapshot] = useState<GameSnapshot | null>(null);
+  const [spectatorTargetId, setSpectatorTargetId] = useState<string | null>(null);
   const [connected, setConnected] = useState<boolean>(socketClient.getConnected());
   const [pingMs, setPingMs] = useState<number | null>(socketClient.getPingMs());
   const [localPlayerId, setLocalPlayerId] = useState<string | null>(
@@ -190,7 +191,7 @@ export default function App() {
       () => {
         setShowVictoryModal(true);
       },
-      activeMode === 'tank' ? 2700 : 950
+      activeMode === 'tank' || activeMode === 'royale' ? 2700 : 950
     );
 
     return () => {
@@ -383,7 +384,7 @@ export default function App() {
       : localPlayer.color
     : undefined;
   const localTankEntity =
-    activeMode === 'tank' && localPlayerId && snapshot
+    (activeMode === 'tank' || activeMode === 'royale') && localPlayerId && snapshot
       ? snapshot.entities.find(
           (e) =>
             e.kind === 'tank' &&
@@ -392,12 +393,12 @@ export default function App() {
       : undefined;
   const localReloadPct = localTankEntity?.reloadPct ?? 1;
   const isSpectatingTank =
-    activeMode === 'tank' &&
+    (activeMode === 'tank' || activeMode === 'royale') &&
     activePhase === 'playing' &&
     !snapshot?.roundBanner &&
     Boolean(localTankEntity && localTankEntity.hp === 0);
   const canEmote =
-    activeMode === 'tank' &&
+    (activeMode === 'tank' || activeMode === 'royale') &&
     activePhase === 'playing' &&
     Boolean(localTankEntity && (localTankEntity.hp ?? 1) > 0);
 
@@ -407,12 +408,14 @@ export default function App() {
         players={room.players}
         localPlayerId={localPlayerId}
         onSnapshotUpdate={handleCanvasSnapshotUpdate}
+        onSpectatorTargetChange={setSpectatorTargetId}
       />
 
       <HudOverlay
         room={room}
         snapshot={snapshot}
         localPlayerId={localPlayerId}
+        spectatorTargetId={spectatorTargetId}
         pingMs={pingMs}
         onOpenSettings={handleOpenSettings}
         onLeaveRoom={handleLeaveRoom}
@@ -439,6 +442,7 @@ export default function App() {
           isCustomizing={isCustomizingControls}
           paused={showLandscapeGate}
           canEmote={canEmote}
+          activeGadget={activeMode === 'royale' ? (localTankEntity?.gadget ?? null) : null}
           fireDisabled={activeMode === 'tank' && Boolean(snapshot?.roundBanner)}
           onTriggerEmote={handleTriggerEmote}
           onCloseCustomize={handleCloseCustomizeControls}

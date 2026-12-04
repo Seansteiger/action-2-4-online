@@ -818,10 +818,40 @@ export class SocketClient {
       };
     }
 
+    let royaleState = s1.royaleState;
+    if (s0.royaleState && s1.royaleState) {
+      const previousRotators = new Map(
+        s0.royaleState.rotators.map((rotator) => [rotator.id, rotator])
+      );
+      const rotators = s1.royaleState.rotators.map((nextRotator) => {
+        const previous = previousRotators.get(nextRotator.id);
+        if (!previous) return nextRotator;
+        const angularDiff = Math.abs(
+          Math.atan2(
+            Math.sin(nextRotator.angle - previous.angle),
+            Math.cos(nextRotator.angle - previous.angle)
+          )
+        );
+        if (angularDiff > 0.5) return nextRotator;
+        return { ...nextRotator, angle: lerpAngle(previous.angle, nextRotator.angle, t) };
+      });
+      const previousGates = new Map(s0.royaleState.gates.map((gate) => [gate.id, gate]));
+      const gates = s1.royaleState.gates.map((nextGate) => {
+        const previous = previousGates.get(nextGate.id);
+        if (!previous || previous.phase !== nextGate.phase) return nextGate;
+        return {
+          ...nextGate,
+          progress: previous.progress + (nextGate.progress - previous.progress) * t,
+        };
+      });
+      royaleState = { ...s1.royaleState, rotators, gates };
+    }
+
     return {
       ...s1,
       entities: interpolatedEntities,
       ...(tankMapState !== undefined ? { tankMapState } : {}),
+      ...(royaleState !== undefined ? { royaleState } : {}),
     };
   }
 

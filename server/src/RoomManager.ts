@@ -1,5 +1,6 @@
 import {
   DEFAULT_ROOM_SETTINGS,
+  getMaxPlayersForMode,
   MAX_PLAYERS,
   MIN_PLAYERS,
   PLAYER_COLORS,
@@ -32,7 +33,7 @@ import { GameLoop, type TypedServer } from './GameLoop.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 4;
-const VALID_MODES = new Set<GameModeId>(['tank', 'soccer', 'race']);
+const VALID_MODES = new Set<GameModeId>(['tank', 'soccer', 'race', 'royale']);
 const VALID_HANDLING = new Set<RaceHandlingPreset>(['formula', 'balanced', 'rally']);
 const VALID_RELOAD_MS = new Set<TankReloadMs>([2000, 4000, 5000]);
 const VALID_SOCCER_GOAL_SIZES = new Set<SoccerGoalSize>(['big', 'small']);
@@ -51,6 +52,10 @@ const BOT_TANK_CUSTOMIZATIONS: readonly TankCustomization[] = [
   { hull: 'standard', turret: 'classic', pattern: 'solid', accent: 'white' },
   { hull: 'heavy', turret: 'hex', pattern: 'chevron', accent: 'crimson' },
   { hull: 'sleek', turret: 'twin', pattern: 'camo', accent: 'obsidian' },
+  { hull: 'compact', turret: 'sniper', pattern: 'stripes', accent: 'lime' },
+  { hull: 'standard', turret: 'hex', pattern: 'chevron', accent: 'cyan' },
+  { hull: 'heavy', turret: 'classic', pattern: 'camo', accent: 'gold' },
+  { hull: 'sleek', turret: 'classic', pattern: 'solid', accent: 'white' },
 ];
 
 interface RoomRecord {
@@ -177,8 +182,9 @@ export class RoomManager {
       return;
     }
 
-    if (room.players.length >= MAX_PLAYERS) {
-      this.emitError(socketId, `Room is full (maximum ${MAX_PLAYERS} players).`);
+    const maxPlayers = getMaxPlayersForMode(room.mode);
+    if (room.players.length >= maxPlayers) {
+      this.emitError(socketId, `Room is full (maximum ${maxPlayers} players).`);
       return;
     }
 
@@ -188,7 +194,7 @@ export class RoomManager {
 
     const slot = this.findLowestFreeSlot(room);
     if (slot === null) {
-      this.emitError(socketId, `Room is full (maximum ${MAX_PLAYERS} players).`);
+      this.emitError(socketId, `Room is full (maximum ${maxPlayers} players).`);
       return;
     }
 
@@ -259,6 +265,21 @@ export class RoomManager {
     if (!VALID_MODES.has(mode)) {
       this.emitError(socketId, 'Invalid game mode.');
       return;
+    }
+
+    if (room.mode === 'royale' && mode !== 'royale' && room.players.length > MAX_PLAYERS) {
+      const excess = room.players.length - MAX_PLAYERS;
+      const bots = room.players
+        .filter((player) => player.isBot)
+        .sort((a, b) => b.slot - a.slot)
+        .slice(0, excess);
+      const removedIds = new Set(bots.map((bot) => bot.id));
+      room.players = room.players.filter((player) => !removedIds.has(player.id));
+      if (room.players.length > MAX_PLAYERS) {
+        this.emitError(socketId, 'Remove extra players before switching to a 6-player mode (max 6).');
+        this.emitRoomState(room);
+        return;
+      }
     }
 
     room.mode = mode;
@@ -447,14 +468,15 @@ export class RoomManager {
       return;
     }
 
-    if (room.players.length >= MAX_PLAYERS) {
-      this.emitError(socketId, `Room is full (maximum ${MAX_PLAYERS} players).`);
+    const maxPlayers = getMaxPlayersForMode(room.mode);
+    if (room.players.length >= maxPlayers) {
+      this.emitError(socketId, `Room is full (maximum ${maxPlayers} players).`);
       return;
     }
 
     const slot = this.findLowestFreeSlot(room);
     if (slot === null) {
-      this.emitError(socketId, `Room is full (maximum ${MAX_PLAYERS} players).`);
+      this.emitError(socketId, `Room is full (maximum ${maxPlayers} players).`);
       return;
     }
 
@@ -778,8 +800,10 @@ export class RoomManager {
 
   private findLowestFreeSlot(room: RoomRecord): PlayerInfo['slot'] | null {
     const used = new Set(room.players.map((p) => p.slot));
-    for (const slot of [0, 1, 2, 3, 4, 5] as const) {
-      if (!used.has(slot)) return slot;
+    const maxPlayers = getMaxPlayersForMode(room.mode);
+    for (let slot = 0; slot < maxPlayers; slot++) {
+      const typedSlot = slot as PlayerInfo['slot'];
+      if (!used.has(typedSlot)) return typedSlot;
     }
     return null;
   }
