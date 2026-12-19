@@ -1,4 +1,4 @@
-import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
@@ -21,6 +21,7 @@ import {
   type TankDriftPreset,
   type TankEmoteId,
   type TankMapId,
+  type TeamId,
   type Vec2,
 } from '@action24/shared';
 import { inputManager } from '../input/InputManager';
@@ -47,17 +48,6 @@ interface CanvasViewportSize {
   dpr: number;
 }
 
-interface SoccerDragState {
-  pointerId: number;
-  startX: number;
-  startY: number;
-  angle: number;
-  power: number;
-}
-
-const SOCCER_DRAG_MIN_PX = 10;
-const SOCCER_DRAG_MAX_PX = 110;
-const SOCCER_FLICK_MIN_POWER = 0.08;
 const EMOTE_DURATION_MS = 850;
 const EMOTE_KEY_MAP: Record<string, TankEmoteId> = {
   Digit1: 'spin',
@@ -129,10 +119,23 @@ function selectWinningTank(
   const aliveTanks = tanks.filter((e) => e.hp === undefined || e.hp > 0);
   const candidates = aliveTanks.length > 0 ? aliveTanks : tanks;
 
-  let winningTeam: 0 | 1 | null = null;
+  let winningTeam: TeamId | null = null;
   if (snapshot.teamMode && snapshot.teamScores) {
-    if (snapshot.teamScores[0] > snapshot.teamScores[1]) winningTeam = 0;
-    else if (snapshot.teamScores[1] > snapshot.teamScores[0]) winningTeam = 1;
+    let bestTeamScore = -Infinity;
+    let tie = false;
+    for (let i = 0; i < snapshot.teamScores.length; i++) {
+      const score = snapshot.teamScores[i];
+      if (score > bestTeamScore) {
+        bestTeamScore = score;
+        winningTeam = i as TeamId;
+        tie = false;
+      } else if (score === bestTeamScore) {
+        tie = true;
+      }
+    }
+    if (tie) {
+      winningTeam = null;
+    }
   }
 
   let best = candidates[0];
@@ -433,9 +436,6 @@ const FULL_ARENA_VIEW: WorldViewBounds = { x: 0, y: 0, w: ARENA_WIDTH, h: ARENA_
 const TANK_VIEW_BOUNDS_CACHE = new Map<TankMapId, WorldViewBounds>();
 
 function getArenaViewBounds(snapshot: GameSnapshot): WorldViewBounds {
-  if (snapshot.mode !== 'tank') {
-    return FULL_ARENA_VIEW;
-  }
   const mapId = snapshot.mapId;
   if (!mapId || !(mapId in TANK_MAPS)) {
     return FULL_ARENA_VIEW;
@@ -498,7 +498,6 @@ export function GameCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const particlesRef = useRef<ParticleSystem>(new ParticleSystem());
   const skidMarksRef = useRef<SkidMarkSystem>(new SkidMarkSystem());
-  const soccerDragRef = useRef<SoccerDragState | null>(null);
   const predictedTankRef = useRef<PredictedTankState | null>(null);
   const pendingTankInputsRef = useRef<PendingTankInput[]>([]);
   const lastAckedSeqRef = useRef<number>(0);
@@ -506,15 +505,14 @@ export function GameCanvas({
   const lastRotateActiveMsRef = useRef<number>(0);
   const wasRotatingRef = useRef<boolean>(false);
   const knockbackSpinActiveUntilMsRef = useRef<number>(0);
+  const quickTurnTargetAngleRef = useRef<number | null>(null);
 
   const lastEventTickRef = useRef<number>(-1);
   const lastModeRef = useRef<GameModeId | null>(null);
   const lastMapIdRef = useRef<string | null>(null);
   const lastPhaseRef = useRef<RoomPhase | null>(null);
   const hadRoundBannerRef = useRef<boolean>(false);
-  const isSoccerPlayableRef = useRef<boolean>(false);
   const traumaRef = useRef<number>(0);
-  const goalFlashRef = useRef<number>(0);
   const victoryRef = useRef<VictorySequenceState>(createInitialVictoryState());
   const activeEmotesRef = useRef<Map<string, ActiveEmoteState>>(new Map());
 
@@ -646,26 +644,11 @@ export function GameCanvas({
             skidMarksRef.current.clear();
             activeEmotesRef.current.clear();
             traumaRef.current = 0;
-            goalFlashRef.current = 0;
             lastPhaseRef.current = null;
             victoryRef.current.active = false;
-            if (snapshot.mode !== 'soccer') {
-              soccerDragRef.current = null;
-              inputManager.setSoccerAim(undefined, 0);
-            }
+            quickTurnTargetAngleRef.current = null;
             lastModeRef.current = snapshot.mode;
             lastMapIdRef.current = mapKey;
-          }
-
-          const isSoccerPlayable =
-            snapshot.mode === 'soccer' &&
-            snapshot.phase === 'playing' &&
-            !snapshot.roundBanner;
-          isSoccerPlayableRef.current = isSoccerPlayable;
-
-          if (!isSoccerPlayable && soccerDragRef.current !== null) {
-            soccerDragRef.current = null;
-            inputManager.setSoccerAim(undefined, 0);
           }
 
           if (snapshot.tick !== lastEventTickRef.current || snapshot.phase !== lastPhaseRef.current) {
@@ -691,16 +674,10 @@ export function GameCanvas({
               lastReconciledTickRef.current = -1;
               wasRotatingRef.current = false;
               knockbackSpinActiveUntilMsRef.current = 0;
+              quickTurnTargetAngleRef.current = null;
+              inputManager.consumeQuickTurn180();
               inputManager.setPredictedTankAngle(undefined);
-            }
-
-            if (
-              snapshot.mode === 'soccer' &&
-              snapshot.phase === 'playing' &&
-              !snapshot.roundBanner &&
-              (lastPhaseRef.current === 'countdown' || bannerCleared)
-            ) {
-              soundEngine.playWhistle();
+              inputManager.setResolvedTankOverride(null);
             }
 
             lastEventTickRef.current = snapshot.tick;
@@ -709,7 +686,7 @@ export function GameCanvas({
 
             if (isNewTick && snapshot.events.length > 0) {
               soundEngine.playEvents(snapshot.events, localPlayerIdRef.current);
-              particlesRef.current.spawnFromEvents(snapshot.events, snapshot.mode);
+              particlesRef.current.spawnFromEvents(snapshot.events);
               skidMarksRef.current.spawnFromEvents(snapshot.events);
 
               for (const ev of snapshot.events) {
@@ -717,9 +694,6 @@ export function GameCanvas({
                   triggerTankRecoil(ev.ownerId);
                 } else if (ev.type === 'explosion' && ev.ownerId) {
                   traumaRef.current = Math.min(1, traumaRef.current + 0.42);
-                } else if (ev.type === 'goal') {
-                  traumaRef.current = Math.min(1, traumaRef.current + 0.55);
-                  goalFlashRef.current = 1;
                 }
               }
             }
@@ -730,89 +704,53 @@ export function GameCanvas({
           if (snapshot.phase !== 'gameover') {
             victoryRef.current.active = false;
           } else if (!victoryRef.current.active) {
-            if (snapshot.mode === 'tank') {
-              const winnerTank = selectWinningTank(snapshot, playersRef.current);
-              const winnerX = winnerTank ? winnerTank.x : ARENA_WIDTH / 2;
-              const winnerY = winnerTank ? winnerTank.y : ARENA_HEIGHT * 0.4;
-              const baseAngle = winnerTank ? winnerTank.angle : 0;
-              const ownerKey = winnerTank ? (winnerTank.ownerId ?? winnerTank.id) : null;
-              const winnerColor =
-                winnerTank?.color ??
-                (ownerKey ? playersRef.current.find((p) => p.id === ownerKey)?.color : undefined) ??
-                '#EAB308';
+            const winnerTank = selectWinningTank(snapshot, playersRef.current);
+            const winnerX = winnerTank ? winnerTank.x : ARENA_WIDTH / 2;
+            const winnerY = winnerTank ? winnerTank.y : ARENA_HEIGHT * 0.4;
+            const baseAngle = winnerTank ? winnerTank.angle : 0;
+            const ownerKey = winnerTank ? (winnerTank.ownerId ?? winnerTank.id) : null;
+            const winnerColor =
+              winnerTank?.color ??
+              (ownerKey ? playersRef.current.find((p) => p.id === ownerKey)?.color : undefined) ??
+              '#EAB308';
 
-              victoryRef.current = {
-                active: true,
-                startedAtMs: nowMs,
-                mode: snapshot.mode,
-                winnerId: winnerTank ? winnerTank.id : null,
-                winnerX,
-                winnerY,
-                baseAngle,
-                winnerColor,
-                wave2Fired: false,
-                muzzlePopFired: false,
-                lastAmbientMs: nowMs,
-              };
-              particlesRef.current.spawnWinConfetti(winnerX, winnerY, winnerColor);
-            } else {
-              const focusX = ARENA_WIDTH / 2;
-              const focusY = ARENA_HEIGHT * 0.4;
-              victoryRef.current = {
-                active: true,
-                startedAtMs: nowMs,
-                mode: snapshot.mode,
-                winnerId: null,
-                winnerX: focusX,
-                winnerY: focusY,
-                baseAngle: 0,
-                winnerColor: '#EAB308',
-                wave2Fired: false,
-                muzzlePopFired: false,
-                lastAmbientMs: nowMs,
-              };
-              particlesRef.current.spawnWinConfetti(focusX, focusY);
-            }
+            victoryRef.current = {
+              active: true,
+              startedAtMs: nowMs,
+              mode: snapshot.mode,
+              winnerId: winnerTank ? winnerTank.id : null,
+              winnerX,
+              winnerY,
+              baseAngle,
+              winnerColor,
+              wave2Fired: false,
+              muzzlePopFired: false,
+              lastAmbientMs: nowMs,
+            };
+            particlesRef.current.spawnWinConfetti(winnerX, winnerY, winnerColor);
           }
 
           const isPlaying = snapshot.phase === 'playing' && !snapshot.roundBanner;
 
-          // Local drift skid audio pulse
-          if (snapshot.mode === 'race' && isPlaying && localPlayerIdRef.current) {
-            const localCar = snapshot.entities.find(
+          // Continuous subtle engine hum for Tank Fight while playing
+          if (isPlaying && localPlayerIdRef.current) {
+            const localTank = snapshot.entities.find(
               (e) =>
-                e.kind === 'car' &&
+                e.kind === 'tank' &&
                 (e.ownerId === localPlayerIdRef.current || e.id === localPlayerIdRef.current)
             );
-            if (localCar?.isDrifting) {
-              soundEngine.playSkidPulse();
-            }
-          }
-
-          // Continuous subtle engine hum for Tank Fight & Car Race while playing
-          if (isPlaying && (snapshot.mode === 'tank' || snapshot.mode === 'race') && localPlayerIdRef.current) {
-            const targetKind = snapshot.mode === 'tank' ? 'tank' : 'car';
-            const localEntity = snapshot.entities.find(
-              (e) =>
-                e.kind === targetKind &&
-                (e.ownerId === localPlayerIdRef.current || e.id === localPlayerIdRef.current)
-            );
-            if (localEntity && (snapshot.mode !== 'tank' || (localEntity.hp ?? 1) > 0)) {
-              const speed = Math.hypot(localEntity.vx, localEntity.vy);
-              const maxSpeed =
-                snapshot.mode === 'tank'
-                  ? TANK_CONFIG.forwardSpeed * getTankSpeedScale(tankSpeed)
-                  : 7.2;
-              soundEngine.updateEngineHum(snapshot.mode, true, Math.min(1, speed / maxSpeed));
+            if (localTank && (localTank.hp ?? 1) > 0) {
+              const speed = Math.hypot(localTank.vx, localTank.vy);
+              const maxSpeed = TANK_CONFIG.forwardSpeed * getTankSpeedScale(tankSpeed);
+              soundEngine.updateEngineHum('tank', true, Math.min(1, speed / maxSpeed));
             } else {
-              soundEngine.updateEngineHum(snapshot.mode, false, 0);
+              soundEngine.updateEngineHum('tank', false, 0);
             }
           } else {
-            soundEngine.updateEngineHum(snapshot.mode, false, 0);
+            soundEngine.updateEngineHum('tank', false, 0);
           }
 
           traumaRef.current = Math.max(0, traumaRef.current - dtSec * 2.4);
-          goalFlashRef.current = Math.max(0, goalFlashRef.current - dtSec * 1.8);
           const shake = traumaRef.current * traumaRef.current;
 
           ctx.setTransform(scale, 0, 0, scale, offsetX, offsetY);
@@ -825,8 +763,6 @@ export function GameCanvas({
             ctx.rotate(rot);
             ctx.translate(-viewCenterX, -viewCenterY);
           }
-
-          const localSoccerAim = isSoccerPlayable ? inputManager.getSoccerPreview() : undefined;
 
           // Zero-latency client-side prediction for the local Tank during active play
           let renderSnapshot = snapshot;
@@ -847,7 +783,10 @@ export function GameCanvas({
             lastReconciledTickRef.current = -1;
             wasRotatingRef.current = false;
             knockbackSpinActiveUntilMsRef.current = 0;
+            quickTurnTargetAngleRef.current = null;
+            inputManager.consumeQuickTurn180();
             inputManager.setPredictedTankAngle(undefined);
+            inputManager.setResolvedTankOverride(null);
           };
 
           if (!canPredictTank) {
@@ -876,20 +815,93 @@ export function GameCanvas({
                 lastRotateActiveMsRef.current = nowMs;
                 wasRotatingRef.current = false;
                 knockbackSpinActiveUntilMsRef.current = 0;
+                quickTurnTargetAngleRef.current = null;
+                inputManager.consumeQuickTurn180();
                 inputManager.setPredictedTankAngle(serverTank.angle);
+                inputManager.setResolvedTankOverride(null);
               } else {
                 const pred = predictedTankRef.current;
                 const obstacles = getTankObstaclesForMap(targetMapId);
                 const renderedDynamicPolygons = getDynamicTankPolygons(snapshot);
                 const latestDynamicPolygons = getDynamicTankPolygons(activeLatest);
                 const { moveX, moveY } = inputManager.getCurrentTankInput();
-                const isRotating = Math.abs(moveX) > TANK_CONFIG.inputDeadzone;
+                const dirStick = inputManager.getDirectionalStick();
+                const reverseHeld = inputManager.isVirtualReverse();
 
-                if (isRotating) {
-                  pred.angle = normalizeAngle(
-                    pred.angle + moveX * getTankTurnRate(tankSpeed) * dtSec
-                  );
+                if (inputManager.consumeQuickTurn180()) {
+                  quickTurnTargetAngleRef.current = normalizeAngle(pred.angle + Math.PI);
+                }
+
+                if (Math.abs(moveX) > TANK_CONFIG.inputDeadzone || dirStick.active) {
+                  quickTurnTargetAngleRef.current = null;
+                }
+
+                let effMoveX = moveX;
+                let effMoveY = moveY;
+                let isRotating = false;
+                let isManualAngleControl = false;
+
+                if (dirStick.active) {
+                  isManualAngleControl = true;
+                  const diff = normalizeAngle(dirStick.targetAngle - pred.angle);
+                  const maxStep = getTankTurnRate(tankSpeed) * dtSec;
+                  if (Math.abs(diff) <= maxStep) {
+                    pred.angle = dirStick.targetAngle;
+                  } else {
+                    pred.angle = normalizeAngle(pred.angle + Math.sign(diff) * maxStep);
+                  }
+
+                  effMoveX = Math.abs(diff) > 0.02 ? Math.sign(diff) : 0;
+                  if (reverseHeld) {
+                    effMoveY = -1;
+                  } else if (dirStick.magnitude < 0.22) {
+                    effMoveY = 0;
+                  } else {
+                    const absDiff = Math.abs(diff);
+                    effMoveY =
+                      absDiff > Math.PI * 0.48
+                        ? 0
+                        : Math.min(1, dirStick.magnitude * (0.45 + 0.55 * Math.cos(absDiff)));
+                  }
+
+                  isRotating = Math.abs(effMoveX) > 0;
                   lastRotateActiveMsRef.current = nowMs;
+                  inputManager.setPredictedTankAngle(pred.angle);
+                  inputManager.setResolvedTankOverride({ moveX: effMoveX, moveY: effMoveY });
+                } else if (quickTurnTargetAngleRef.current !== null) {
+                  isManualAngleControl = true;
+                  const diff = normalizeAngle(quickTurnTargetAngleRef.current - pred.angle);
+                  const maxStep = getTankTurnRate(tankSpeed) * dtSec;
+                  if (Math.abs(diff) <= maxStep + 0.01) {
+                    pred.angle = quickTurnTargetAngleRef.current;
+                    quickTurnTargetAngleRef.current = null;
+                    effMoveX = 0;
+                    effMoveY = moveY;
+                    isRotating = false;
+                    lastRotateActiveMsRef.current = nowMs;
+                    inputManager.setPredictedTankAngle(pred.angle);
+                    inputManager.setResolvedTankOverride(null);
+                    inputManager.flushTankAngle();
+                  } else {
+                    const turnDir = Math.abs(diff) >= Math.PI - 0.05 ? 1 : diff >= 0 ? 1 : -1;
+                    pred.angle = normalizeAngle(pred.angle + turnDir * maxStep);
+                    effMoveX = turnDir;
+                    effMoveY = moveY;
+                    isRotating = true;
+                    lastRotateActiveMsRef.current = nowMs;
+                    inputManager.setPredictedTankAngle(pred.angle);
+                    inputManager.setResolvedTankOverride({ moveX: effMoveX, moveY: effMoveY });
+                  }
+                } else {
+                  inputManager.setResolvedTankOverride(null);
+                  isRotating = Math.abs(moveX) > TANK_CONFIG.inputDeadzone;
+                  isManualAngleControl = isRotating;
+                  if (isRotating) {
+                    pred.angle = normalizeAngle(
+                      pred.angle + moveX * getTankTurnRate(tankSpeed) * dtSec
+                    );
+                    lastRotateActiveMsRef.current = nowMs;
+                  }
                 }
 
                 const latestTickAdvanced = activeLatest.tick !== lastReconciledTickRef.current;
@@ -902,11 +914,11 @@ export function GameCanvas({
                   knockbackSpinActiveUntilMsRef.current = nowMs + 220;
                 }
 
-                if (!isRotating && nowMs < knockbackSpinActiveUntilMsRef.current) {
+                if (!isManualAngleControl && nowMs < knockbackSpinActiveUntilMsRef.current) {
                   const kbAlpha = 1 - Math.exp(-14 * dtSec);
                   pred.angle = normalizeAngle(lerpAngle(pred.angle, serverTank.angle, kbAlpha));
                 } else if (
-                  !isRotating &&
+                  !isManualAngleControl &&
                   nowMs - lastRotateActiveMsRef.current > 450 &&
                   (serverTank.lastInputSeq ?? 0) >= inputManager.getCurrentSeq()
                 ) {
@@ -931,7 +943,7 @@ export function GameCanvas({
                   pred.vx,
                   pred.vy,
                   pred.angle,
-                  moveY,
+                  effMoveY,
                   dtSec,
                   obstacles,
                   tankSpeed,
@@ -946,8 +958,8 @@ export function GameCanvas({
                 const currentSeq = inputManager.getCurrentSeq();
                 pendingTankInputsRef.current.push({
                   seq: currentSeq,
-                  moveX,
-                  moveY,
+                  moveX: effMoveX,
+                  moveY: effMoveY,
                   angle: pred.angle,
                   dtSec,
                 });
@@ -1007,6 +1019,7 @@ export function GameCanvas({
                       pred.vx = reconVx;
                       pred.vy = reconVy;
                       pred.angle = serverTank.angle;
+                      quickTurnTargetAngleRef.current = null;
                       inputManager.setPredictedTankAngle(pred.angle);
                     } else if (errDist >= minErrDist) {
                       const blendT = Math.min(1, Math.max(0, (errDist - 30) / (110 - 30)));
@@ -1257,9 +1270,7 @@ export function GameCanvas({
             playersRef.current,
             particlesRef.current,
             dtSec,
-            localSoccerAim,
             skidMarksRef.current,
-            goalFlashRef.current,
             victoryDance,
             tankEmotesMap.size > 0 ? tankEmotesMap : undefined
           );
@@ -1302,8 +1313,10 @@ export function GameCanvas({
           lastReconciledTickRef.current = -1;
           wasRotatingRef.current = false;
           knockbackSpinActiveUntilMsRef.current = 0;
+          quickTurnTargetAngleRef.current = null;
+          inputManager.consumeQuickTurn180();
           inputManager.setPredictedTankAngle(undefined);
-          isSoccerPlayableRef.current = false;
+          inputManager.setResolvedTankOverride(null);
           soundEngine.updateEngineHum('tank', false, 0);
           ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.fillStyle = '#181715';
@@ -1319,91 +1332,10 @@ export function GameCanvas({
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', unlockOnKey);
-      inputManager.setSoccerAim(undefined, 0);
+      inputManager.setResolvedTankOverride(null);
       soundEngine.updateEngineHum('tank', false, 0);
     };
   }, []);
-
-  const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    soundEngine.unlock();
-    const snapshot = socketClient.getInterpolatedSnapshot(Date.now());
-    if (
-      !snapshot ||
-      snapshot.mode !== 'soccer' ||
-      snapshot.phase !== 'playing' ||
-      snapshot.roundBanner ||
-      soccerDragRef.current !== null
-    ) {
-      return;
-    }
-
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    soccerDragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      angle: 0,
-      power: 0,
-    };
-    inputManager.setSoccerAim(undefined, 0);
-  };
-
-  const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = soccerDragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) {
-      return;
-    }
-
-    if (!isSoccerPlayableRef.current) {
-      soccerDragRef.current = null;
-      inputManager.setSoccerAim(undefined, 0);
-      return;
-    }
-
-    e.preventDefault();
-    const dx = drag.startX - e.clientX;
-    const dy = drag.startY - e.clientY;
-    const dist = Math.hypot(dx, dy);
-
-    if (dist > SOCCER_DRAG_MIN_PX) {
-      const angle = Math.atan2(dy, dx);
-      const power = Math.min(1, dist / SOCCER_DRAG_MAX_PX);
-      drag.angle = angle;
-      drag.power = power;
-      inputManager.setSoccerAim(angle, power);
-    } else {
-      drag.power = 0;
-      inputManager.setSoccerAim(undefined, 0);
-    }
-  };
-
-  const handleCanvasPointerEnd = (
-    e: ReactPointerEvent<HTMLDivElement>,
-    commitFlick: boolean
-  ) => {
-    const drag = soccerDragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) {
-      return;
-    }
-
-    e.preventDefault();
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-
-    if (
-      commitFlick &&
-      isSoccerPlayableRef.current &&
-      drag.power > SOCCER_FLICK_MIN_POWER
-    ) {
-      inputManager.triggerSoccerFlick(drag.angle, drag.power);
-    } else {
-      inputManager.setSoccerAim(undefined, 0);
-    }
-
-    soccerDragRef.current = null;
-  };
 
   const backingWidth = Math.max(1, Math.round(size.width * size.dpr));
   const backingHeight = Math.max(1, Math.round(size.height * size.dpr));
@@ -1411,10 +1343,7 @@ export function GameCanvas({
   return (
     <div
       ref={containerRef}
-      onPointerDown={handleCanvasPointerDown}
-      onPointerMove={handleCanvasPointerMove}
-      onPointerUp={(e) => handleCanvasPointerEnd(e, true)}
-      onPointerCancel={(e) => handleCanvasPointerEnd(e, false)}
+      onPointerDown={() => soundEngine.unlock()}
       className="relative h-full w-full overflow-hidden bg-[#181715] touch-none select-none"
     >
       <canvas

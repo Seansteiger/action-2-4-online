@@ -17,6 +17,7 @@ import {
   TANK_MAPS,
   TANK_MAX_STAGE_QUEUE,
   TEAM_COLORS,
+  TEAM_NAMES,
   type EntityState,
   type GameEvent,
   type GameSnapshot,
@@ -30,6 +31,8 @@ import {
   type TankMapDef,
   type TankMapId,
   type TankStageMode,
+  type TankTeamFormat,
+  type TeamId,
   type Vec2,
 } from '@action24/shared';
 import type { IGameMode } from './IGameMode.js';
@@ -282,11 +285,15 @@ export class TankMode implements IGameMode {
   private roundNumber = 1;
   private plannedNextMapId: TankMapId | undefined = undefined;
   private teamMode = false;
+  private tankFormat: TankTeamFormat = 'ffa';
+  private teamCount: 2 | 3 = 2;
+  private lastRedSide: 0 | 1 | null = null;
+  private lastTriZonePerm: [number, number, number] | null = null;
   private winScore: number = TANK_CONFIG.defaultWinScore;
   private reloadDurationMs: number = TANK_CONFIG.reloadDurationMs;
   private speedMultiplier: number = TANK_DEFAULT_SPEED;
   private driftPreset: TankDriftPreset = 'classic';
-  private teamScores: [number, number] = [0, 0];
+  private teamScores: [number, number] | [number, number, number] = [0, 0];
   private roundBanner: string | undefined;
   private roundPauseTimerMs = 0;
   private pendingRoundCheckMs: number | null = null;
@@ -373,7 +380,23 @@ export class TankMode implements IGameMode {
 
     const round1Map = this.pickMapForRound(1);
     this.mapDef = TANK_MAPS[round1Map] ?? TANK_MAPS.rocks;
-    this.teamMode = Boolean(resolved.tankTeamMode);
+    if (
+      resolved.tankFormat === '2v2' ||
+      resolved.tankFormat === '3v3' ||
+      resolved.tankFormat === '2v2v2'
+    ) {
+      this.tankFormat = resolved.tankFormat;
+      this.teamMode = true;
+    } else if (resolved.tankTeamMode) {
+      this.tankFormat = players.length > 4 ? '3v3' : '2v2';
+      this.teamMode = true;
+    } else {
+      this.tankFormat = 'ffa';
+      this.teamMode = false;
+    }
+    this.teamCount = this.tankFormat === '2v2v2' ? 3 : 2;
+    this.lastRedSide = null;
+    this.lastTriZonePerm = null;
     this.winScore = Math.max(1, resolved.tankWinScore ?? TANK_CONFIG.defaultWinScore);
     this.reloadDurationMs = Math.max(250, resolved.tankReloadMs ?? TANK_CONFIG.reloadDurationMs);
     this.speedMultiplier = Number.isFinite(resolved.tankSpeed)
@@ -394,9 +417,11 @@ export class TankMode implements IGameMode {
     this.wallBodies = [];
     this.tanks.clear();
     this.lastSpawnIndices.clear();
+    this.lastRedSide = null;
+    this.lastTriZonePerm = null;
     this.bullets = [];
     this.bulletSeq = 0;
-    this.teamScores = [0, 0];
+    this.teamScores = this.teamCount === 3 ? [0, 0, 0] : [0, 0];
     this.roundBanner = undefined;
     this.roundPauseTimerMs = 0;
     this.pendingRoundCheckMs = null;
@@ -560,7 +585,8 @@ export class TankMode implements IGameMode {
   }
 
   private assignRandomizedSpawns(
-    playerIds: string[]
+    playerIds: string[],
+    teamById?: ReadonlyMap<string, TeamId>
   ): Map<string, { x: number; y: number; angle: number; index: number }> {
     const result = new Map<string, { x: number; y: number; angle: number; index: number }>();
     const spawns = this.mapDef.spawns;
@@ -568,8 +594,188 @@ export class TankMode implements IGameMode {
     const count = playerIds.length;
     if (count === 0 || totalSpawns === 0) return result;
 
-    if (count > totalSpawns) {
-      const pool = Array.from({ length: totalSpawns }, (_, idx) => idx);
+    const useAllSix = this.teamMode && this.tankFormat === '2v2v2';
+    const activeIndices =
+      !useAllSix && count <= 4 && totalSpawns >= 4
+        ? [0, 1, 2, 3]
+        : Array.from({ length: Math.min(6, totalSpawns) }, (_, idx) => idx);
+
+    if (this.teamMode) {
+      const usedSpawnIndices = new Set<number>();
+
+      const assignSide = (teamIds: string[], sidePool: number[]): string[] => {
+        const takeCount = Math.min(teamIds.length, sidePool.length);
+        if (takeCount === 0) return [...teamIds];
+
+        // Evaluate permutations of sidePool (size <= 3, at most 6 perms) to avoid back-to-back repeats while staying random
+        const perms: number[][] = [];
+        const cur: number[] = [];
+        const used = new Array<boolean>(sidePool.length).fill(false);
+        const buildSidePerms = () => {
+          if (cur.length === takeCount) {
+            perms.push([...cur]);
+            return;
+          }
+          for (let i = 0; i < sidePool.length; i++) {
+            if (used[i]) continue;
+            used[i] = true;
+            cur.push(sidePool[i]);
+            buildSidePerms();
+            cur.pop();
+            used[i] = false;
+          }
+        };
+        buildSidePerms();
+
+        let minRepeats = Infinity;
+        const repeatCounts = perms.map((perm) => {
+          let repeats = 0;
+          for (let i = 0; i < takeCount; i++) {
+            if (this.lastSpawnIndices.get(teamIds[i]) === perm[i]) repeats += 1;
+          }
+          if (repeats < minRepeats) minRepeats = repeats;
+          return repeats;
+        });
+
+        const bestPerms = perms.filter((_, i) => repeatCounts[i] === minRepeats);
+        const chosen = bestPerms[Math.floor(Math.random() * bestPerms.length)];
+
+        for (let i = 0; i < takeCount; i++) {
+          const idx = chosen[i];
+          const spawn = spawns[idx];
+          const id = teamIds[i];
+          usedSpawnIndices.add(idx);
+          this.lastSpawnIndices.set(id, idx);
+          result.set(id, { x: spawn.x, y: spawn.y, angle: spawn.angle, index: idx });
+        }
+
+        return teamIds.slice(takeCount);
+      };
+
+      let overflow: string[] = [];
+
+      if (this.tankFormat === '2v2v2') {
+        const spawnDist = (a: number, b: number): number =>
+          Math.hypot(spawns[a].x - spawns[b].x, spawns[a].y - spawns[b].y);
+
+        let bestZones: [number[], number[], number[]] | null = null;
+        if (activeIndices.length >= 6) {
+          let bestZoneDist = Infinity;
+          const n = activeIndices.length;
+          for (let j0 = 1; j0 < n; j0++) {
+            const rem1: number[] = [];
+            for (let k = 1; k < n; k++) {
+              if (k !== j0) rem1.push(activeIndices[k]);
+            }
+            const pair0 = [activeIndices[0], activeIndices[j0]];
+            const d0 = spawnDist(pair0[0], pair0[1]);
+
+            for (let j1 = 1; j1 < rem1.length; j1++) {
+              const pair1 = [rem1[0], rem1[j1]];
+              const pair2 = rem1.filter((_, idx) => idx !== 0 && idx !== j1);
+              const totalDist =
+                d0 +
+                spawnDist(pair1[0], pair1[1]) +
+                (pair2.length >= 2 ? spawnDist(pair2[0], pair2[1]) : 0);
+              if (totalDist < bestZoneDist) {
+                bestZoneDist = totalDist;
+                bestZones = [pair0, pair1, pair2];
+              }
+            }
+          }
+        }
+
+        const zones: [number[], number[], number[]] = bestZones ?? [
+          activeIndices.slice(0, 2),
+          activeIndices.slice(2, 4),
+          activeIndices.slice(4, 6),
+        ];
+
+        const allTriPerms: readonly [number, number, number][] = [
+          [0, 1, 2],
+          [0, 2, 1],
+          [1, 0, 2],
+          [1, 2, 0],
+          [2, 0, 1],
+          [2, 1, 0],
+        ];
+        const prevPerm = this.lastTriZonePerm;
+        const validPerms =
+          prevPerm === null
+            ? allTriPerms
+            : allTriPerms.filter(
+                (p) => p[0] !== prevPerm[0] && p[1] !== prevPerm[1] && p[2] !== prevPerm[2]
+              );
+        const chosenPerm = validPerms[Math.floor(Math.random() * validPerms.length)];
+        this.lastTriZonePerm = chosenPerm;
+
+        const teamGroups: [string[], string[], string[]] = [[], [], []];
+        for (const id of playerIds) {
+          const rawTeam = teamById?.get(id) ?? this.tanks.get(id)?.player.team ?? 0;
+          const team: TeamId = rawTeam === 1 || rawTeam === 2 ? rawTeam : 0;
+          teamGroups[team].push(id);
+        }
+
+        overflow = [
+          ...assignSide(teamGroups[0], zones[chosenPerm[0]]),
+          ...assignSide(teamGroups[1], zones[chosenPerm[1]]),
+          ...assignSide(teamGroups[2], zones[chosenPerm[2]]),
+        ];
+      } else {
+        const sorted = [...activeIndices].sort((a, b) => {
+          const dx = spawns[a].x - spawns[b].x;
+          if (Math.abs(dx) > 1e-6) return dx;
+          return spawns[a].y - spawns[b].y;
+        });
+        const half = Math.ceil(sorted.length / 2);
+        const leftSide = sorted.slice(0, half);
+        const rightSide = sorted.slice(half);
+
+        const redSide: 0 | 1 =
+          this.lastRedSide === null
+            ? Math.random() < 0.5
+              ? 0
+              : 1
+            : this.lastRedSide === 0
+              ? 1
+              : 0;
+        this.lastRedSide = redSide;
+
+        const redPool = redSide === 0 ? leftSide : rightSide;
+        const bluePool = redSide === 0 ? rightSide : leftSide;
+
+        const redPlayers: string[] = [];
+        const bluePlayers: string[] = [];
+        for (const id of playerIds) {
+          const team = teamById?.get(id) ?? this.tanks.get(id)?.player.team ?? 0;
+          if (team === 0) redPlayers.push(id);
+          else bluePlayers.push(id);
+        }
+
+        overflow = [...assignSide(redPlayers, redPool), ...assignSide(bluePlayers, bluePool)];
+      }
+
+      if (overflow.length > 0) {
+        const remaining = activeIndices.filter((idx) => !usedSpawnIndices.has(idx));
+        const fallbackPool = remaining.length > 0 ? remaining : [...activeIndices];
+        for (let i = fallbackPool.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [fallbackPool[i], fallbackPool[j]] = [fallbackPool[j], fallbackPool[i]];
+        }
+        for (let i = 0; i < overflow.length; i++) {
+          const idx = fallbackPool[i % fallbackPool.length];
+          const spawn = spawns[idx];
+          const id = overflow[i];
+          this.lastSpawnIndices.set(id, idx);
+          result.set(id, { x: spawn.x, y: spawn.y, angle: spawn.angle, index: idx });
+        }
+      }
+
+      return result;
+    }
+
+    if (count > activeIndices.length) {
+      const pool = [...activeIndices];
       for (let i = pool.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         const tmp = pool[i];
@@ -577,7 +783,7 @@ export class TankMode implements IGameMode {
         pool[j] = tmp;
       }
       for (let i = 0; i < count; i++) {
-        const idx = pool[i % totalSpawns];
+        const idx = pool[i % pool.length];
         const spawn = spawns[idx];
         const id = playerIds[i];
         this.lastSpawnIndices.set(id, idx);
@@ -587,23 +793,23 @@ export class TankMode implements IGameMode {
     }
 
     // Enumerate all exact ordered permutations of `count` distinct spawn indices
-    // (e.g. for 4 classic corners: P(4,2)=12, P(4,3)=24, P(4,4)=24).
+    // (e.g. for 4 classic corners: P(4,2)=12, P(4,3)=24, P(4,4)=24; for 6 spawns: P(6,5)=720, P(6,6)=720).
     const permutations: number[][] = [];
     const current: number[] = [];
-    const used = new Array<boolean>(totalSpawns).fill(false);
+    const used = new Array<boolean>(activeIndices.length).fill(false);
 
     const buildPerms = () => {
       if (current.length === count) {
         permutations.push([...current]);
         return;
       }
-      for (let idx = 0; idx < totalSpawns; idx++) {
-        if (used[idx]) continue;
-        used[idx] = true;
-        current.push(idx);
+      for (let i = 0; i < activeIndices.length; i++) {
+        if (used[i]) continue;
+        used[i] = true;
+        current.push(activeIndices[i]);
         buildPerms();
         current.pop();
-        used[idx] = false;
+        used[i] = false;
       }
     };
     buildPerms();
@@ -651,10 +857,14 @@ export class TankMode implements IGameMode {
 
   private spawnTanks(players: PlayerInfo[]): void {
     const spawns = this.mapDef.spawns;
-    const assignedSpawns = this.assignRandomizedSpawns(players.map((p) => p.id));
+    const teamById = new Map<string, TeamId>(players.map((p) => [p.id, p.team]));
+    const assignedSpawns = this.assignRandomizedSpawns(
+      players.map((p) => p.id),
+      teamById
+    );
     for (const player of players) {
       const spawn = assignedSpawns.get(player.id) ?? spawns[player.slot % spawns.length];
-      const color = this.teamMode ? TEAM_COLORS[player.team] : player.color;
+      const color = this.teamMode ? TEAM_COLORS[player.team % TEAM_COLORS.length] : player.color;
 
       const body = Matter.Bodies.circle(spawn.x, spawn.y, TANK_CONFIG.radius, {
         friction: 0,
@@ -729,7 +939,10 @@ export class TankMode implements IGameMode {
     );
 
     const spawns = this.mapDef.spawns;
-    const assignedSpawns = this.assignRandomizedSpawns(Array.from(this.tanks.keys()));
+    const teamById = new Map<string, TeamId>(
+      Array.from(this.tanks.values()).map((t) => [t.player.id, t.player.team])
+    );
+    const assignedSpawns = this.assignRandomizedSpawns(Array.from(this.tanks.keys()), teamById);
     for (const tank of this.tanks.values()) {
       const spawn =
         assignedSpawns.get(tank.player.id) ?? spawns[tank.player.slot % spawns.length];
@@ -813,26 +1026,28 @@ export class TankMode implements IGameMode {
     }
 
     if (this.teamMode) {
-      const aliveTeams = new Set<0 | 1>();
+      const aliveTeams = new Set<TeamId>();
       for (const tank of aliveTanks) {
         aliveTeams.add(tank.player.team);
       }
       if (aliveTeams.size > 1) return;
 
       if (aliveTeams.size === 1) {
-        const survivingTeam = aliveTeams.values().next().value as 0 | 1;
-        this.teamScores[survivingTeam] += 1;
+        const winnerTeam = aliveTeams.values().next().value as TeamId;
+        const nextScore = (this.teamScores[winnerTeam] ?? 0) + 1;
+        this.teamScores[winnerTeam] = nextScore;
         for (const tank of this.tanks.values()) {
-          if (tank.player.team === survivingTeam) {
-            tank.score = this.teamScores[survivingTeam];
-            tank.player.score = tank.score;
+          if (tank.player.team === winnerTeam) {
+            tank.score = nextScore;
+            tank.player.score = nextScore;
           }
         }
-        this.roundBanner = survivingTeam === 0 ? 'RED TEAM SURVIVED!' : 'BLUE TEAM SURVIVED!';
+        const teamName = TEAM_NAMES[winnerTeam] ?? 'Red';
+        this.roundBanner = `${teamName} Team Scores!`;
         this.stepEvents.push({ type: 'roundEnd' });
 
-        if (this.teamScores[survivingTeam] >= this.winScore) {
-          this.winnerText = survivingTeam === 0 ? 'Red Team Wins!' : 'Blue Team Wins!';
+        if (nextScore >= this.winScore) {
+          this.winnerText = `${teamName} Team Wins!`;
           this.stepEvents.push({ type: 'win' });
           return;
         }
@@ -890,6 +1105,21 @@ export class TankMode implements IGameMode {
           ? normalizeAngle(input.fireAngle)
           : undefined,
     };
+  }
+
+  removePlayer(playerId: string): void {
+    const tank = this.tanks.get(playerId);
+    if (!tank) return;
+    if (tank.bodyInWorld) {
+      Matter.Composite.remove(this.engine.world, tank.body);
+      tank.bodyInWorld = false;
+    }
+    this.tanks.delete(playerId);
+    this.lastSpawnIndices.delete(playerId);
+
+    if (!this.winnerText && this.roundPauseTimerMs <= 0) {
+      this.evaluateRoundEnd();
+    }
   }
 
   private spawnBullet(tank: TankState): void {
@@ -1356,7 +1586,18 @@ export class TankMode implements IGameMode {
       entities,
       scores,
       matchStats,
-      ...(this.teamMode ? { teamScores: [this.teamScores[0], this.teamScores[1]] } : {}),
+      ...(this.teamMode
+        ? {
+            teamScores:
+              this.teamCount === 3
+                ? ([
+                    this.teamScores[0],
+                    this.teamScores[1],
+                    this.teamScores[2] ?? 0,
+                  ] as [number, number, number])
+                : ([this.teamScores[0], this.teamScores[1]] as [number, number]),
+          }
+        : {}),
       winnerText: this.winnerText,
       roundBanner: this.roundBanner,
       roundNumber: this.roundNumber,
@@ -1379,6 +1620,7 @@ export class TankMode implements IGameMode {
       tankSpeed: this.speedMultiplier,
       tankDrift: this.driftPreset,
       teamMode: this.teamMode,
+      tankFormat: this.tankFormat,
       events: [...this.lastEvents],
     };
   }
@@ -1403,6 +1645,8 @@ export class TankMode implements IGameMode {
     this.wallBodies = [];
     this.tanks.clear();
     this.lastSpawnIndices.clear();
+    this.lastRedSide = null;
+    this.lastTriZonePerm = null;
     this.bullets = [];
     this.randomBag = [];
     this.plannedNextMapId = undefined;

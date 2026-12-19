@@ -82,8 +82,32 @@ io.on('connection', (socket) => {
     roomManager.toggleReady(socket.id);
   });
 
+  socket.on(SOCKET_EVENTS.ROOM_SWITCH_TEAM, (payload) => {
+    roomManager.switchTeam(
+      socket.id,
+      typeof payload?.playerId === 'string' ? payload.playerId : undefined,
+      payload?.team === 0 || payload?.team === 1 || payload?.team === 2 ? payload.team : undefined
+    );
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_TOGGLE_TEAM_LOCK, (payload) => {
+    if (typeof payload?.playerId === 'string') {
+      roomManager.toggleTeamLock(
+        socket.id,
+        payload.playerId,
+        typeof payload.locked === 'boolean' ? payload.locked : undefined
+      );
+    }
+  });
+
   socket.on(SOCKET_EVENTS.ROOM_ADD_BOT, () => {
     roomManager.addBot(socket.id);
+  });
+
+  socket.on(SOCKET_EVENTS.ROOM_KICK, (payload) => {
+    if (typeof payload?.playerId === 'string') {
+      roomManager.kickPlayer(socket.id, payload.playerId);
+    }
   });
 
   socket.on(SOCKET_EVENTS.ROOM_START, () => {
@@ -146,7 +170,7 @@ function getLanIpv4Addresses(): string[] {
 }
 
 httpServer.listen(PORT, '0.0.0.0', () => {
-  console.log(`Action 2-4 Online server listening on http://localhost:${PORT} (${SERVER_TICK_HZ} Hz)`);
+  console.log(`Tank Action Multiplayer server listening on http://localhost:${PORT} (${SERVER_TICK_HZ} Hz)`);
   const lanIps = getLanIpv4Addresses();
   if (lanIps.length > 0) {
     for (const ip of lanIps) {

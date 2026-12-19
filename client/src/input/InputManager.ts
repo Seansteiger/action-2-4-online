@@ -4,6 +4,7 @@ import {
   SERVER_TICK_HZ,
 } from '@action24/shared';
 import { socketClient } from '../network/SocketClient';
+import type { StickSteeringMode } from './controlLayout';
 
 const UP_KEYS = new Set(['KeyW', 'ArrowUp']);
 const DOWN_KEYS = new Set(['KeyS', 'ArrowDown']);
@@ -18,22 +19,10 @@ const GAME_KEYS = new Set([
   ...ACTION_KEYS,
 ]);
 
-const SOCCER_KB_MIN_POWER = 0.3;
-const SOCCER_KB_MAX_POWER = 1.0;
-const SOCCER_KB_CHARGE_MS = 650;
-const FLICK_EMIT_COUNT = 3;
-
-export interface SoccerPreview {
+export interface DirectionalStickState {
   active: boolean;
-  angle: number;
-  power: number;
-}
-
-interface PendingFlick {
-  seq: number;
-  angle: number;
-  power: number;
-  remainingEmits: number;
+  targetAngle: number;
+  magnitude: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -64,8 +53,7 @@ function isTextInputActive(): boolean {
 }
 
 /**
- * Collects keyboard, virtual touch, and slingshot drag inputs across Tank,
- * Race, and Soccer modes and emits them to the server at tick cadence.
+ * Collects keyboard and virtual touch inputs for Tank mode and emits them to the server at tick cadence.
  */
 export class InputManager {
   private running = false;
@@ -74,29 +62,26 @@ export class InputManager {
   private mode: GameModeId = 'tank';
 
   private pressedKeys = new Set<string>();
-  private virtualStickX = 0;
-  private virtualStickY = 0;
   private virtualTankTurn = 0;
   private virtualTankThrottle = 0;
-  private virtualRaceSteer = 0;
   private virtualAction = false;
+  private virtualReverse = false;
+  private autoFire = false;
+
+  private analogArcadeTurn = 0;
+  private analogArcadeThrottle = 0;
+  private directionalStick: DirectionalStickState = {
+    active: false,
+    targetAngle: 0,
+    magnitude: 0,
+  };
+  private resolvedTankOverride: { moveX: number; moveY: number } | null = null;
+  private quickTurn180Pending = false;
+
   private lastSentMoveX = 0;
   private lastSentMoveY = 0;
   private lastSentAction = false;
   private predictedTankAngle: number | undefined = undefined;
-
-  private soccerAimAngle: number | undefined = undefined;
-  private soccerAimPower = 0;
-  private flickSeq = 0;
-  private pendingFlick: PendingFlick | null = null;
-
-  private defaultKbAimAngle = 0;
-  private hasExplicitDefaultAim = false;
-  private hasManualKbAim = false;
-  private lastKbAimAngle = 0;
-  private kbChargeActive = false;
-  private kbChargePower = 0;
-  private kbChargeStartedAt = 0;
 
   start(): void {
     if (this.running) {
@@ -106,7 +91,6 @@ export class InputManager {
     this.lastSentMoveX = 0;
     this.lastSentMoveY = 0;
     this.lastSentAction = false;
-    this.syncDefaultAimFromSocket();
 
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
@@ -134,8 +118,7 @@ export class InputManager {
     window.removeEventListener('blur', this.handleBlur);
 
     this.pressedKeys.clear();
-    this.hasExplicitDefaultAim = false;
-    this.defaultKbAimAngle = 0;
+    this.autoFire = false;
     this.lastSentMoveX = 0;
     this.lastSentMoveY = 0;
     this.lastSentAction = false;
@@ -143,25 +126,22 @@ export class InputManager {
     this.resetTransientInputs();
   }
 
-  /** Clears any held keyboard or virtual touch inputs without stopping the tick emitter. */
+  /** Clears held keyboard and transient virtual touch inputs without stopping the tick emitter or disarming auto-fire. */
   clearActiveInputs(): void {
     this.pressedKeys.clear();
-    this.virtualStickX = 0;
-    this.virtualStickY = 0;
     this.virtualTankTurn = 0;
     this.virtualTankThrottle = 0;
-    this.virtualRaceSteer = 0;
     this.virtualAction = false;
-    this.soccerAimAngle = undefined;
-    this.soccerAimPower = 0;
-    this.pendingFlick = null;
-    this.kbChargeActive = false;
-    this.kbChargePower = 0;
-    this.kbChargeStartedAt = 0;
+    this.virtualReverse = false;
+    this.analogArcadeTurn = 0;
+    this.analogArcadeThrottle = 0;
+    this.directionalStick = { active: false, targetAngle: 0, magnitude: 0 };
+    this.resolvedTankOverride = null;
+    this.quickTurn180Pending = false;
     this.flushIfInputChanged();
   }
 
-  /** Switches the active game mode and clears transient virtual/aim state when it changes. */
+  /** Sets the active game mode (Tank-only) and resets transient virtual/aim state if changed. */
   setMode(mode: GameModeId): void {
     if (this.mode === mode) {
       return;
@@ -169,34 +149,10 @@ export class InputManager {
     this.mode = mode;
     this.predictedTankAngle = undefined;
     this.resetTransientInputs();
-    this.syncDefaultAimFromSocket();
-  }
-
-  /** Sets the fallback keyboard aim angle used in Soccer mode before any direction key is pressed. */
-  setDefaultAimAngle(angle: number): void {
-    if (!Number.isFinite(angle)) {
-      return;
-    }
-    this.defaultKbAimAngle = angle;
-    this.hasExplicitDefaultAim = true;
-    this.lastKbAimAngle = angle;
   }
 
   getMode(): GameModeId {
     return this.mode;
-  }
-
-  setVirtualStick(x: number, y: number): void {
-    let clampedX = clamp(x, -1, 1);
-    let clampedY = clamp(y, -1, 1);
-    const mag = Math.hypot(clampedX, clampedY);
-    if (mag > 1) {
-      clampedX /= mag;
-      clampedY /= mag;
-    }
-    this.virtualStickX = clampedX;
-    this.virtualStickY = clampedY;
-    this.flushIfInputChanged();
   }
 
   setTankTurn(val: number): void {
@@ -209,14 +165,94 @@ export class InputManager {
     this.flushIfInputChanged();
   }
 
-  setRaceSteer(val: number): void {
-    this.virtualRaceSteer = clamp(val, -1, 1);
-    this.flushIfInputChanged();
-  }
-
   setVirtualAction(active: boolean): void {
     this.virtualAction = Boolean(active);
     this.flushIfInputChanged();
+  }
+
+  setAnalogStick(
+    x: number,
+    y: number,
+    steeringMode: StickSteeringMode,
+    deadzone = 0.12
+  ): void {
+    const safeX = Number.isFinite(x) ? x : 0;
+    const safeY = Number.isFinite(y) ? y : 0;
+    const dz = clamp(deadzone, 0, 0.9);
+    const rawMag = Math.hypot(safeX, safeY);
+
+    if (rawMag <= dz) {
+      this.analogArcadeTurn = 0;
+      this.analogArcadeThrottle = 0;
+      this.directionalStick = { active: false, targetAngle: 0, magnitude: 0 };
+      this.flushIfInputChanged();
+      return;
+    }
+
+    const normMag = Math.min(1, (rawMag - dz) / Math.max(0.01, 1 - dz));
+    const nx = (safeX / rawMag) * normMag;
+    const ny = (safeY / rawMag) * normMag;
+
+    if (steeringMode === 'arcade') {
+      this.analogArcadeTurn = clamp(nx, -1, 1);
+      this.analogArcadeThrottle = clamp(-ny, -1, 1);
+      this.directionalStick = { active: false, targetAngle: 0, magnitude: 0 };
+    } else {
+      this.analogArcadeTurn = 0;
+      this.analogArcadeThrottle = 0;
+      this.directionalStick = {
+        active: true,
+        targetAngle: Math.atan2(ny, nx),
+        magnitude: normMag,
+      };
+    }
+
+    this.flushIfInputChanged();
+  }
+
+  getDirectionalStick(): DirectionalStickState {
+    return { ...this.directionalStick };
+  }
+
+  setResolvedTankOverride(override: { moveX: number; moveY: number } | null): void {
+    if (!override) {
+      this.resolvedTankOverride = null;
+      return;
+    }
+    this.resolvedTankOverride = {
+      moveX: clamp(override.moveX, -1, 1),
+      moveY: clamp(override.moveY, -1, 1),
+    };
+  }
+
+  setVirtualReverse(active: boolean): void {
+    this.virtualReverse = Boolean(active);
+    this.flushIfInputChanged();
+  }
+
+  isVirtualReverse(): boolean {
+    return this.virtualReverse;
+  }
+
+  setAutoFire(enabled: boolean): void {
+    this.autoFire = Boolean(enabled);
+    this.flushIfInputChanged();
+  }
+
+  isAutoFire(): boolean {
+    return this.autoFire;
+  }
+
+  triggerQuickTurn180(): void {
+    this.quickTurn180Pending = true;
+  }
+
+  consumeQuickTurn180(): boolean {
+    if (!this.quickTurn180Pending) {
+      return false;
+    }
+    this.quickTurn180Pending = false;
+    return true;
   }
 
   setPredictedTankAngle(angle: number | undefined): void {
@@ -238,152 +274,47 @@ export class InputManager {
     this.emitInput();
   }
 
-  /** Stores live slingshot aim preview for 60 FPS rendering and 30 Hz server sync. */
-  setSoccerAim(angle: number | undefined, power: number): void {
-    if (angle === undefined || !Number.isFinite(angle) || !Number.isFinite(power) || power <= 0) {
-      this.soccerAimAngle = undefined;
-      this.soccerAimPower = 0;
-      return;
-    }
-    this.soccerAimAngle = angle;
-    this.soccerAimPower = clamp(power, 0, 1);
-  }
-
-  /** Queues a slingshot flick release and transmits immediately for zero-latency feel. */
-  triggerSoccerFlick(angle: number, power: number): void {
-    if (!Number.isFinite(angle) || !Number.isFinite(power)) {
-      return;
-    }
-    const clampedPower = clamp(power, 0, 1);
-    this.flickSeq += 1;
-    this.pendingFlick = {
-      seq: this.flickSeq,
-      angle,
-      power: clampedPower,
-      remainingEmits: FLICK_EMIT_COUNT,
-    };
-    this.soccerAimAngle = undefined;
-    this.soccerAimPower = 0;
-    this.kbChargeActive = false;
-    this.kbChargePower = 0;
-
-    if (this.running) {
-      this.emitInput();
-    }
-  }
-
-  /** Returns the local player's active slingshot aim arrow state for 60 FPS canvas drawing. */
-  getSoccerPreview(): SoccerPreview {
-    if (this.mode !== 'soccer') {
-      return { active: false, angle: 0, power: 0 };
-    }
-    if (this.soccerAimAngle !== undefined && this.soccerAimPower > 0) {
-      return {
-        active: true,
-        angle: this.soccerAimAngle,
-        power: this.soccerAimPower,
-      };
-    }
-    if (this.kbChargeActive) {
-      this.updateKbCharge();
-      return {
-        active: true,
-        angle: this.lastKbAimAngle,
-        power: this.kbChargePower,
-      };
-    }
-    return { active: false, angle: 0, power: 0 };
-  }
-
   /** Returns current Tank rotation/throttle axes for zero-latency client-side prediction. */
   getCurrentTankInput(): { moveX: number; moveY: number } {
     const kb = this.getKeyboardAxes();
     const kbTurn = clamp(kb.x, -1, 1);
     const kbThrottle = clamp(-kb.y, -1, 1);
-    const useVirtualTurn = Math.abs(this.virtualTankTurn) > 0.05;
-    const useVirtualThrottle = Math.abs(this.virtualTankThrottle) > 0.05;
+
+    const turn =
+      Math.abs(this.virtualTankTurn) > 0.05
+        ? this.virtualTankTurn
+        : Math.abs(this.analogArcadeTurn) > 0.05
+          ? this.analogArcadeTurn
+          : kbTurn;
+
+    const throttle =
+      this.virtualReverse && kbThrottle <= 0.05
+        ? -1
+        : Math.abs(this.virtualTankThrottle) > 0.05
+          ? this.virtualTankThrottle
+          : Math.abs(this.analogArcadeThrottle) > 0.05
+            ? this.analogArcadeThrottle
+            : kbThrottle;
 
     return {
-      moveX: clamp(useVirtualTurn ? this.virtualTankTurn : kbTurn, -1, 1),
-      moveY: clamp(useVirtualThrottle ? this.virtualTankThrottle : kbThrottle, -1, 1),
+      moveX: clamp(turn, -1, 1),
+      moveY: clamp(throttle, -1, 1),
     };
   }
 
   getCurrentInput(): Omit<PlayerInput, 'seq'> {
-    if (this.mode === 'tank') {
-      const kb = this.getKeyboardAxes();
-      const { moveX, moveY } = this.getCurrentTankInput();
-      const action = kb.action || this.virtualAction;
-
-      return {
-        moveX,
-        moveY,
-        action,
-        ...(this.predictedTankAngle !== undefined
-          ? {
-              desiredAngle: this.predictedTankAngle,
-              ...(action ? { fireAngle: this.predictedTankAngle } : {}),
-            }
-          : {}),
-      };
-    }
-
     const kb = this.getKeyboardAxes();
+    const { moveX, moveY } = this.resolvedTankOverride ?? this.getCurrentTankInput();
+    const action = kb.action || this.virtualAction || this.autoFire;
 
-    if (this.mode === 'race') {
-      const kbSteer = clamp(kb.x, -1, 1);
-      const kbBrake = kb.y > 0 ? -1 : 0;
-      const useVirtualSteer = Math.abs(this.virtualRaceSteer) > 0.05;
-      const useLegacyStick =
-        !useVirtualSteer && Math.hypot(this.virtualStickX, this.virtualStickY) > 0.05;
-
-      const moveX = clamp(
-        useVirtualSteer ? this.virtualRaceSteer : useLegacyStick ? this.virtualStickX : kbSteer,
-        -1,
-        1
-      );
-      const moveY = clamp(
-        useLegacyStick && this.virtualStickY > 0.25 ? -1 : kbBrake,
-        -1,
-        1
-      );
-
-      return {
-        moveX,
-        moveY,
-        action: kb.action || this.virtualAction,
-      };
-    }
-
-    // Soccer mode: WASD/Arrows provide slow nudge + aim angle; drag/Space provides slingshot aim & flick
-    let nudgeX = kb.x;
-    let nudgeY = kb.y;
-    const kbMag = Math.hypot(nudgeX, nudgeY);
-    if (kbMag > 1) {
-      nudgeX /= kbMag;
-      nudgeY /= kbMag;
-    }
-    if (kbMag > 0) {
-      this.hasManualKbAim = true;
-      this.lastKbAimAngle = Math.atan2(nudgeY, nudgeX);
-    }
-
-    const preview = this.getSoccerPreview();
     return {
-      moveX: clamp(nudgeX, -1, 1),
-      moveY: clamp(nudgeY, -1, 1),
-      action: kb.action || this.virtualAction,
-      ...(preview.active
+      moveX,
+      moveY,
+      action,
+      ...(this.predictedTankAngle !== undefined
         ? {
-            aimAngle: preview.angle,
-            aimPower: preview.power,
-          }
-        : {}),
-      ...(this.pendingFlick
-        ? {
-            flickAngle: this.pendingFlick.angle,
-            flickPower: this.pendingFlick.power,
-            flickSeq: this.pendingFlick.seq,
+            desiredAngle: this.predictedTankAngle,
+            ...(action ? { fireAngle: this.predictedTankAngle } : {}),
           }
         : {}),
     };
@@ -411,66 +342,16 @@ export class InputManager {
     return { x, y, action };
   }
 
-  private syncDefaultAimFromSocket(): void {
-    if (this.hasExplicitDefaultAim) {
-      return;
-    }
-    const team = socketClient.getLocalTeam?.() ?? null;
-    if (team === 1) {
-      this.defaultKbAimAngle = Math.PI;
-    } else if (team === 0) {
-      this.defaultKbAimAngle = 0;
-    }
-    if (!this.hasManualKbAim) {
-      this.lastKbAimAngle = this.defaultKbAimAngle;
-    }
-  }
-
-  private updateLastKbAimAngleFromKeys(): void {
-    const { x, y } = this.getKeyboardAxes();
-    if (x !== 0 || y !== 0) {
-      this.hasManualKbAim = true;
-      this.lastKbAimAngle = Math.atan2(y, x);
-    }
-  }
-
-  private updateKbCharge(): void {
-    if (!this.kbChargeActive) {
-      return;
-    }
-    const elapsed = Math.max(0, performance.now() - this.kbChargeStartedAt);
-    const ratio = Math.min(1, elapsed / SOCCER_KB_CHARGE_MS);
-    this.kbChargePower = clamp(
-      SOCCER_KB_MIN_POWER + ratio * (SOCCER_KB_MAX_POWER - SOCCER_KB_MIN_POWER),
-      SOCCER_KB_MIN_POWER,
-      SOCCER_KB_MAX_POWER
-    );
-  }
-
-  private hasAnyActionKeyPressed(): boolean {
-    for (const code of ACTION_KEYS) {
-      if (this.pressedKeys.has(code)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   private resetTransientInputs(): void {
-    this.virtualStickX = 0;
-    this.virtualStickY = 0;
     this.virtualTankTurn = 0;
     this.virtualTankThrottle = 0;
-    this.virtualRaceSteer = 0;
     this.virtualAction = false;
-    this.soccerAimAngle = undefined;
-    this.soccerAimPower = 0;
-    this.pendingFlick = null;
-    this.kbChargeActive = false;
-    this.kbChargePower = 0;
-    this.kbChargeStartedAt = 0;
-    this.hasManualKbAim = false;
-    this.lastKbAimAngle = this.defaultKbAimAngle;
+    this.virtualReverse = false;
+    this.analogArcadeTurn = 0;
+    this.analogArcadeThrottle = 0;
+    this.directionalStick = { active: false, targetAngle: 0, magnitude: 0 };
+    this.resolvedTankOverride = null;
+    this.quickTurn180Pending = false;
     this.predictedTankAngle = undefined;
   }
 
@@ -500,12 +381,6 @@ export class InputManager {
       seq: this.seq,
       ...current,
     });
-    if (this.pendingFlick) {
-      this.pendingFlick.remainingEmits -= 1;
-      if (this.pendingFlick.remainingEmits <= 0) {
-        this.pendingFlick = null;
-      }
-    }
   }
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -519,42 +394,12 @@ export class InputManager {
     }
 
     e.preventDefault();
-    const wasDown = this.pressedKeys.has(code);
     this.pressedKeys.add(code);
-
-    if (this.mode === 'soccer') {
-      this.syncDefaultAimFromSocket();
-      this.updateLastKbAimAngleFromKeys();
-      if (!wasDown && ACTION_KEYS.has(code) && !this.kbChargeActive) {
-        this.kbChargeActive = true;
-        this.kbChargeStartedAt = performance.now();
-        this.kbChargePower = SOCCER_KB_MIN_POWER;
-        if (this.running) {
-          this.emitInput();
-        }
-        return;
-      }
-      this.flushIfInputChanged();
-      return;
-    }
-
     this.flushIfInputChanged();
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
-    const code = e.code;
-    this.pressedKeys.delete(code);
-
-    if (this.mode === 'soccer') {
-      this.syncDefaultAimFromSocket();
-      this.updateLastKbAimAngleFromKeys();
-      if (ACTION_KEYS.has(code) && this.kbChargeActive && !this.hasAnyActionKeyPressed()) {
-        this.updateKbCharge();
-        this.triggerSoccerFlick(this.lastKbAimAngle, this.kbChargePower);
-        return;
-      }
-    }
-
+    this.pressedKeys.delete(e.code);
     this.flushIfInputChanged();
   };
 

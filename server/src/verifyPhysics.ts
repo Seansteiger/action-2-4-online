@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import Matter from 'matter-js';
 import {
   ALL_TANK_MAP_IDS,
   ARENA_HEIGHT,
@@ -8,7 +7,6 @@ import {
   collideCirclePolygon,
   DEFAULT_ROOM_SETTINGS,
   DEFAULT_TANK_CUSTOMIZATION,
-  distanceToTrackCenterline,
   ensureClockwise,
   getTankBulletSpeed,
   getTankTurnRate,
@@ -16,16 +14,16 @@ import {
   PHYSICS_TICK_MS,
   PLAYER_COLOR_NAMES,
   PLAYER_COLORS,
-  RACE_TRACKS,
-  SOCCER_GOAL_HEIGHTS,
   SOCKET_EVENTS,
   TANK_CONFIG,
   TANK_DEFAULT_SPEED,
   TANK_MAPS,
+  TEAM_COLORS,
+  TEAM_NAMES,
   type EntityState,
   type GameSnapshot,
   type PlayerInfo,
-  type RaceTrackId,
+  type PlayerSlot,
   type RoomSettings,
   type RoomState,
   type TankCustomization,
@@ -36,17 +34,14 @@ import {
 import { GameLoop, type TypedServer } from './GameLoop.js';
 import { RoomManager } from './RoomManager.js';
 import { TankBotAI } from './TankBotAI.js';
-import { RaceMode } from './modes/RaceMode.js';
-import { SoccerMode } from './modes/SoccerMode.js';
 import { TankMode } from './modes/TankMode.js';
 
 function makePlayers(count = 2): PlayerInfo[] {
-  const colors = ['#E63946', '#1D4ED8', '#15803D', '#EAB308'];
   return Array.from({ length: count }, (_, idx) => ({
     id: `p${idx + 1}`,
     name: `Player ${idx + 1}`,
-    color: colors[idx % colors.length],
-    slot: (idx % 4) as 0 | 1 | 2 | 3,
+    color: PLAYER_COLORS[idx % PLAYER_COLORS.length],
+    slot: (idx % 6) as PlayerSlot,
     team: idx % 2 === 0 ? 0 : 1,
     isHost: idx === 0,
     isBot: false,
@@ -464,7 +459,7 @@ function testSelfBulletKnockback(): void {
   console.log('[PASS] Self-Bullet Knockback: tank survived, pushed back, and rotated on returning shot');
 }
 
-function testAllTankMapsAndTracks(): void {
+function testAllTankMaps(): void {
   const tankMapIds = Object.keys(TANK_MAPS) as TankMapId[];
   assert.equal(tankMapIds.length, 14, 'Expected all 14 Tank Fight maps');
 
@@ -502,23 +497,7 @@ function testAllTankMapsAndTracks(): void {
     mode.destroy();
   }
 
-  const raceIds = Object.keys(RACE_TRACKS) as RaceTrackId[];
-  assert.equal(raceIds.length, 4, 'Expected all 4 original Race tracks');
-  for (const raceTrack of raceIds) {
-    const mode = new RaceMode();
-    mode.init(makePlayers(4), { ...DEFAULT_ROOM_SETTINGS, raceTrack });
-    for (let pIdx = 1; pIdx <= 4; pIdx++) {
-      mode.applyInput(`p${pIdx}`, { seq: 1, moveX: 0.1, moveY: 1, action: false });
-    }
-    for (let tick = 0; tick < 90; tick++) {
-      mode.step(PHYSICS_TICK_MS);
-    }
-    const snap = mode.getSnapshot(90, 'playing', 0);
-    assert.equal(snap.entities.filter((e) => e.kind === 'car').length, 4, `${raceTrack}: 4 cars active`);
-    mode.destroy();
-  }
-
-  console.log('[PASS] All 14 Tank Maps & 4 Race Tracks: clean spawns, physics simulation, zero NaNs');
+  console.log('[PASS] All 14 Tank Maps: clean spawns, physics simulation, zero NaNs');
 }
 
 function testLerpAngle(): void {
@@ -583,125 +562,38 @@ function testRoomManagerAddBot(): void {
   manager.createRoom('host-1', 'HostPlayer');
   assert.equal(roomStates.length, 1, 'Expected initial room:state after createRoom');
 
-  for (const mode of ['tank', 'soccer', 'race'] as const) {
-    manager.selectMode('host-1', mode);
-    const latest: RoomState = roomStates[roomStates.length - 1];
-    assert.equal(latest.mode, mode);
-  }
+  manager.selectMode('host-1', 'tank');
+  assert.equal(roomStates[roomStates.length - 1].mode, 'tank');
 
-  manager.updateSettings('host-1', { soccerGoalSize: 'small' });
-  assert.equal(roomStates[roomStates.length - 1].settings.soccerGoalSize, 'small');
+  manager.updateSettings('host-1', { tankWinScore: 7 });
+  assert.equal(roomStates[roomStates.length - 1].settings.tankWinScore, 7);
 
+  manager.addBot('host-1');
+  manager.addBot('host-1');
   manager.addBot('host-1');
   manager.addBot('host-1');
   manager.addBot('host-1');
   assert.equal(errors.length, 0, `Unexpected room errors: ${errors.join(', ')}`);
 
-  const stateWith4 = roomStates[roomStates.length - 1];
-  assert.equal(stateWith4.players.length, 4, 'Expected 1 host + 3 bots = 4 players');
-  const bots = stateWith4.players.filter((p) => p.isBot);
-  assert.equal(bots.length, 3, 'Expected 3 bot players');
+  const stateWith6 = roomStates[roomStates.length - 1];
+  assert.equal(stateWith6.players.length, 6, 'Expected 1 host + 5 bots = 6 players');
+  const bots = stateWith6.players.filter((p) => p.isBot);
+  assert.equal(bots.length, 5, 'Expected 5 bot players');
   for (const bot of bots) {
     assert.equal(bot.ready, true, 'Bots must be marked ready immediately');
     assert.equal(bot.connected, true, 'Bots must be marked connected');
   }
 
-  // 5th player / 4th bot should emit room:error and keep count at 4
+  // 7th player / 6th bot should emit room:error and keep count at 6
   manager.addBot('host-1');
-  assert.equal(errors.length, 1, 'Expected room full error when adding 5th player');
-  assert.equal(roomStates[roomStates.length - 1].players.length, 4);
+  assert.equal(errors.length, 1, 'Expected room full error when adding 7th player');
+  assert.equal(roomStates[roomStates.length - 1].players.length, 6);
 
   // Host disconnect cleans up room cleanly
   manager.handleDisconnect('host-1');
   assert.equal(manager.getRoomCount(), 0, 'Room should be cleaned up when host leaves');
 
   console.log('[PASS] RoomManager addBot & settings: bots added immediately, marked ready, room:state broadcast');
-}
-
-function testRaceBarriersAndSpawns(): void {
-  const raceIds = Object.keys(RACE_TRACKS) as RaceTrackId[];
-  for (const raceTrack of raceIds) {
-    const track = RACE_TRACKS[raceTrack];
-    const mode = new RaceMode();
-    mode.init(makePlayers(4), { ...DEFAULT_ROOM_SETTINGS, raceTrack });
-
-    const { wallBodies, carBodies } = mode.getGeometryDebug();
-    let checkedTrackWalls = 0;
-    for (const wall of wallBodies) {
-      // Skip the 4 outer arena safety walls outside arena bounds
-      if (
-        wall.position.x < 0 ||
-        wall.position.x > ARENA_WIDTH ||
-        wall.position.y < 0 ||
-        wall.position.y > ARENA_HEIGHT
-      ) {
-        continue;
-      }
-      checkedTrackWalls += 1;
-      const dCenter = distanceToTrackCenterline(track, wall.position.x, wall.position.y);
-      assert.ok(
-        dCenter >= track.roadHalfWidth,
-        `${raceTrack}: barrier center at (${wall.position.x.toFixed(1)}, ${wall.position.y.toFixed(1)}) intrudes road (d=${dCenter.toFixed(1)} < ${track.roadHalfWidth})`
-      );
-      for (const v of wall.vertices) {
-        const dv = distanceToTrackCenterline(track, v.x, v.y);
-        assert.ok(
-          dv >= track.roadHalfWidth,
-          `${raceTrack}: barrier vertex at (${v.x.toFixed(1)}, ${v.y.toFixed(1)}) intrudes road (d=${dv.toFixed(1)} < ${track.roadHalfWidth})`
-        );
-      }
-    }
-    assert.ok(checkedTrackWalls > 100, `${raceTrack}: expected track barrier segments`);
-
-    for (const car of carBodies) {
-      for (const wall of wallBodies) {
-        const hit = Matter.Collision.collides(car.body, wall);
-        assert.ok(
-          hit === null || !hit.collided,
-          `${raceTrack}: car ${car.id} overlaps barrier at spawn`
-        );
-      }
-    }
-
-    // Verify holding reverse (moveY = -1) slows back-row car p3 to 0 and reverses up to -1.6
-    for (let tick = 0; tick < 45; tick++) {
-      mode.applyInput('p3', { seq: tick + 1, moveX: 0, moveY: -1, action: false });
-      mode.step(PHYSICS_TICK_MS);
-    }
-    const snap = mode.getSnapshot(45, 'playing', 0);
-    const car3 = snap.entities.find((e) => e.id === 'p3');
-    assert.ok(car3, `${raceTrack}: p3 car should exist`);
-    const forwardVel = car3.vx * Math.cos(car3.angle) + car3.vy * Math.sin(car3.angle);
-    assert.ok(
-      forwardVel < -0.8 && forwardVel >= -1.65,
-      `${raceTrack}: expected reverse forwardVel in [-1.65, -0.8], got ${forwardVel}`
-    );
-
-    mode.destroy();
-  }
-
-  console.log('[PASS] Race Tracks: 0 barrier intrusions, 0 spawn overlaps, smooth reverse across all 4 tracks');
-}
-
-function testSoccerGoalSizes(): void {
-  for (const goalSize of ['big', 'small'] as const) {
-    const mode = new SoccerMode();
-    mode.init(makePlayers(2), { ...DEFAULT_ROOM_SETTINGS, soccerGoalSize: goalSize });
-    const snap = mode.getSnapshot(1, 'playing', 0);
-    assert.equal(snap.soccerGoalSize, goalSize, `Snapshot should report soccerGoalSize=${goalSize}`);
-
-    const postTop = snap.entities.find((e) => e.id === 'post_left_top');
-    const postBot = snap.entities.find((e) => e.id === 'post_left_bottom');
-    assert.ok(postTop && postBot, 'Goal posts must exist in snapshot');
-    const expectedHeight = SOCCER_GOAL_HEIGHTS[goalSize];
-    assert.ok(
-      Math.abs(postBot.y - postTop.y - expectedHeight) < 0.01,
-      `Expected goal opening ${expectedHeight}, got ${postBot.y - postTop.y}`
-    );
-    mode.destroy();
-  }
-
-  console.log('[PASS] Soccer Goal Sizes: big (210px) and small (124px) goal geometry & snapshot verified');
 }
 
 function isPointNearSegment(
@@ -1447,13 +1339,13 @@ function testTankRandomizedSpawns(): void {
   const tankMapIds = Object.keys(TANK_MAPS) as TankMapId[];
   assert.equal(tankMapIds.length, 14, 'Expected all 14 Tank maps for spawn verification');
 
-  // 1. Validate every map has exactly 4 corner spawns with zero static-wall overlap and >= 32px clearance
+  // 1. Validate every map has exactly 6 spawns with zero static-wall overlap and >= 32px clearance
   for (const mapId of tankMapIds) {
     const mapDef = TANK_MAPS[mapId];
     assert.equal(
       mapDef.spawns.length,
-      4,
-      `${mapId}: expected exactly 4 corner spawns, got ${mapDef.spawns.length}`
+      6,
+      `${mapId}: expected exactly 6 spawns, got ${mapDef.spawns.length}`
     );
 
     for (let idx = 0; idx < mapDef.spawns.length; idx++) {
@@ -1470,11 +1362,16 @@ function testTankRandomizedSpawns(): void {
       );
     }
 
-    const maxMapPairDist = maxAchievableMinPairDist(mapDef.spawns, 2);
+    const classicCorners = mapDef.spawns.slice(0, 4);
+    const maxMapPairDist = maxAchievableMinPairDist(classicCorners, 2);
     const expected2pMinSep = maxMapPairDist * 0.85;
-    const expected4pSep = maxAchievableMinPairDist(mapDef.spawns, 4);
+    const expected4pSep = maxAchievableMinPairDist(classicCorners, 4);
+    const expected6pSep = maxAchievableMinPairDist(mapDef.spawns, 6) * 0.88;
 
-    // Check 2-player and 4-player spawns across multiple restarts
+    const isClassicCorner = (x: number, y: number): boolean =>
+      classicCorners.some((c) => Math.hypot(c.x - x, c.y - y) < 0.5);
+
+    // Check 2-player, 4-player (classic 4 corners only), and 6-player FFA spawns across restarts
     const seenP1Positions = new Set<string>();
     for (let restart = 0; restart < 12; restart++) {
       const mode2 = new TankMode();
@@ -1482,6 +1379,10 @@ function testTankRandomizedSpawns(): void {
       const p1 = mode2.getTankDebug('p1')!;
       const p2 = mode2.getTankDebug('p2')!;
       assert.ok(p1 && p2 && p1.alive && p2.alive, `${mapId}: 2p spawn failed`);
+      assert.ok(
+        isClassicCorner(p1.x, p1.y) && isClassicCorner(p2.x, p2.y),
+        `${mapId}: 2p FFA must spawn in classic spawns[0..3]`
+      );
       const sep2 = Math.hypot(p1.x - p2.x, p1.y - p2.y);
       assert.ok(
         sep2 >= expected2pMinSep,
@@ -1495,6 +1396,10 @@ function testTankRandomizedSpawns(): void {
       const coords4 = ['p1', 'p2', 'p3', 'p4'].map((id) => mode4.getTankDebug(id)!);
       for (let i = 0; i < coords4.length; i++) {
         assert.ok(coords4[i]?.alive, `${mapId}: 4p tank ${i + 1} should spawn alive`);
+        assert.ok(
+          isClassicCorner(coords4[i].x, coords4[i].y),
+          `${mapId}: 4p FFA tank ${i + 1} must spawn in classic spawns[0..3]`
+        );
         assert.equal(
           circleOverlapsTankMap(mapId, coords4[i].x, coords4[i].y, TANK_CONFIG.radius),
           false,
@@ -1511,6 +1416,26 @@ function testTankRandomizedSpawns(): void {
       mode4.destroy();
     }
 
+    const mode6 = new TankMode();
+    mode6.init(makePlayers(6), makeTankSettings({ tankMap: mapId }));
+    const coords6 = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].map((id) => mode6.getTankDebug(id)!);
+    for (let i = 0; i < coords6.length; i++) {
+      assert.ok(coords6[i]?.alive, `${mapId}: 6p FFA tank ${i + 1} should spawn alive`);
+      assert.equal(
+        circleOverlapsTankMap(mapId, coords6[i].x, coords6[i].y, TANK_CONFIG.radius),
+        false,
+        `${mapId}: 6p FFA tank overlaps obstacle`
+      );
+      for (let j = i + 1; j < coords6.length; j++) {
+        const d = Math.hypot(coords6[i].x - coords6[j].x, coords6[i].y - coords6[j].y);
+        assert.ok(
+          d >= expected6pSep - 1e-6 && d >= TANK_CONFIG.radius * 2,
+          `${mapId}: 6p FFA spawns (${i},${j}) too close (${d.toFixed(1)}px)`
+        );
+      }
+    }
+    mode6.destroy();
+
     assert.ok(
       seenP1Positions.size >= 2,
       `${mapId}: expected randomized initial spawns across restarts (observed ${seenP1Positions.size} distinct positions)`
@@ -1518,7 +1443,7 @@ function testTankRandomizedSpawns(): void {
   }
 
   // 2. Trigger real round resets via kills over 4 consecutive rounds on rocks
-  const rocksMaxPairDist = maxAchievableMinPairDist(TANK_MAPS.rocks.spawns, 2);
+  const rocksMaxPairDist = maxAchievableMinPairDist(TANK_MAPS.rocks.spawns.slice(0, 4), 2);
   const rocksMinExpectedSep = rocksMaxPairDist * 0.85;
   const { io } = createMockServer();
   const players = makePlayers(2);
@@ -1587,7 +1512,7 @@ function testTankRandomizedSpawns(): void {
   );
 
   console.log(
-    `[PASS] Tank Randomized Spawns: all 14 maps clean (4 corner spawns, >=32px clearance, >=85% max separation), 4-round resets varied (p1=${p1Distinct.size} corners, p2=${p2Distinct.size} corners)`
+    `[PASS] Tank Randomized Spawns: all 14 maps clean (6 spawns, >=32px clearance, 2-4p FFA in spawns[0..3], 6p FFA clean), 4-round resets varied (p1=${p1Distinct.size} corners, p2=${p2Distinct.size} corners)`
   );
 }
 
@@ -2179,15 +2104,593 @@ function testColorsAndTankCustomization(): void {
   console.log('[PASS] 20 Colors & Tank Customization: RoomManager validation, partial merge, bot presets & snapshot propagation verified');
 }
 
+function make3v3Players(): PlayerInfo[] {
+  const players = makePlayers(6);
+  for (let i = 0; i < 6; i++) {
+    players[i].team = i < 3 ? 0 : 1;
+  }
+  return players;
+}
+
+function testTank3v3SquadSpawnsAndCombat(): void {
+  const tankMapIds = Object.keys(TANK_MAPS) as TankMapId[];
+
+  // 1. Opposite-side squad spawns & 60-tick simulation across all 14 maps
+  for (const mapId of tankMapIds) {
+    const mode = new TankMode();
+    const players = make3v3Players();
+    mode.init(players, makeTankSettings({ tankMap: mapId, tankFormat: '3v3', tankReloadMs: 2000 }));
+
+    const initSnap = mode.getSnapshot(0, 'playing', 0);
+    assert.equal(initSnap.tankFormat, '3v3', `${mapId}: snapshot must report tankFormat='3v3'`);
+    assert.equal(initSnap.teamMode, true, `${mapId}: snapshot must report teamMode=true`);
+
+    const redXs: number[] = [];
+    const blueXs: number[] = [];
+    const allCoords: Array<{ x: number; y: number }> = [];
+    for (const p of players) {
+      const dbg = mode.getTankDebug(p.id)!;
+      assert.ok(dbg && dbg.alive, `${mapId}: 3v3 player ${p.id} should spawn alive`);
+      assert.equal(
+        circleOverlapsTankMap(mapId, dbg.x, dbg.y, TANK_CONFIG.radius),
+        false,
+        `${mapId}: 3v3 spawn for ${p.id} overlaps obstacle`
+      );
+      allCoords.push({ x: dbg.x, y: dbg.y });
+      if (p.team === 0) redXs.push(dbg.x);
+      else blueXs.push(dbg.x);
+      mode.applyInput(p.id, { seq: 1, moveX: 0.2, moveY: 1, action: true });
+    }
+
+    const redOnLeft = Math.max(...redXs) <= Math.min(...blueXs);
+    const blueOnLeft = Math.max(...blueXs) <= Math.min(...redXs);
+    assert.ok(
+      redOnLeft || blueOnLeft,
+      `${mapId}: 3v3 squads must spawn on opposite sides (redX=[${redXs.map((n) => n.toFixed(0)).join(',')}], blueX=[${blueXs.map((n) => n.toFixed(0)).join(',')}])`
+    );
+
+    for (let i = 0; i < allCoords.length; i++) {
+      for (let j = i + 1; j < allCoords.length; j++) {
+        const d = Math.hypot(allCoords[i].x - allCoords[j].x, allCoords[i].y - allCoords[j].y);
+        assert.ok(d >= TANK_CONFIG.radius * 2, `${mapId}: 3v3 spawns (${i},${j}) overlap`);
+      }
+    }
+
+    for (let tick = 0; tick < 60; tick++) {
+      mode.step(PHYSICS_TICK_MS);
+    }
+    const simSnap = mode.getSnapshot(60, 'playing', 0);
+    for (const ent of simSnap.entities) {
+      assert.ok(Number.isFinite(ent.x) && Number.isFinite(ent.y), `${mapId}: 3v3 non-finite entity coords`);
+    }
+    mode.destroy();
+  }
+
+  // 2. Non-lethal friendly fire among all 3 Red teammates, team scoring, and round side-swap
+  const combatMode = new TankMode();
+  const combatPlayers = make3v3Players();
+  combatMode.init(
+    combatPlayers,
+    makeTankSettings({ tankMap: 'octagon', tankFormat: '3v3', tankWinScore: 5, tankReloadMs: 2000 })
+  );
+
+  const r1RedSpawnXs = ['p1', 'p2', 'p3'].map((id) => combatMode.getTankDebug(id)!.x);
+  const r1BlueSpawnXs = ['p4', 'p5', 'p6'].map((id) => combatMode.getTankDebug(id)!.x);
+  const r1RedWasOnLeft = Math.max(...r1RedSpawnXs) <= Math.min(...r1BlueSpawnXs);
+
+  // Place Red squad (p1, p2, p3) in the open center clearing of octagon and Blue squad on the right
+  combatMode.setTankPoseForTest('p1', 560, 360, 0);
+  combatMode.setTankPoseForTest('p2', 650, 360, Math.PI);
+  combatMode.setTankPoseForTest('p3', 560, 450, Math.PI / 2);
+  combatMode.setTankPoseForTest('p4', 1020, 300, Math.PI);
+  combatMode.setTankPoseForTest('p5', 1020, 360, Math.PI);
+  combatMode.setTankPoseForTest('p6', 1020, 420, Math.PI);
+
+  const p2Before = combatMode.getTankDebug('p2')!;
+  combatMode.applyInput('p1', { seq: 1, moveX: 0, moveY: 0, action: true });
+  combatMode.step(PHYSICS_TICK_MS);
+  combatMode.applyInput('p1', { seq: 2, moveX: 0, moveY: 0, action: false });
+  for (let i = 0; i < 35; i++) combatMode.step(PHYSICS_TICK_MS);
+  const p2After = combatMode.getTankDebug('p2')!;
+  assert.equal(p2After.alive, true, '3v3 friendly fire p1 -> p2 must be non-lethal');
+  assert.ok(Math.hypot(p2After.x - p2Before.x, p2After.y - p2Before.y) > 3, 'p2 should receive friendly knockback');
+
+  // Aim p1 down at 3rd teammate p3 (reload is 2000ms -> step 125 ticks first)
+  for (let i = 0; i < 125; i++) combatMode.step(PHYSICS_TICK_MS);
+  combatMode.setTankPoseForTest('p1', 560, 360, Math.PI / 2);
+  combatMode.setTankPoseForTest('p3', 560, 450, -Math.PI / 2);
+  const p3Before = combatMode.getTankDebug('p3')!;
+  combatMode.applyInput('p1', { seq: 3, moveX: 0, moveY: 0, action: true });
+  combatMode.step(PHYSICS_TICK_MS);
+  combatMode.applyInput('p1', { seq: 4, moveX: 0, moveY: 0, action: false });
+  for (let i = 0; i < 35; i++) combatMode.step(PHYSICS_TICK_MS);
+  const p3After = combatMode.getTankDebug('p3')!;
+  assert.equal(p3After.alive, true, '3v3 friendly fire p1 -> p3 must be non-lethal');
+  assert.ok(Math.hypot(p3After.x - p3Before.x, p3After.y - p3Before.y) > 3, 'p3 should receive friendly knockback');
+
+  // Eliminate all 3 Blue tanks (p4, p5, p6) in open center clearing -> verify teamScores=[1, 0] and side swap
+  combatMode.setTankPoseForTest('p1', 580, 300, 0);
+  combatMode.setTankPoseForTest('p2', 580, 360, 0);
+  combatMode.setTankPoseForTest('p3', 580, 420, 0);
+  combatMode.setTankPoseForTest('p4', 660, 300, Math.PI);
+  combatMode.setTankPoseForTest('p5', 660, 360, Math.PI);
+  combatMode.setTankPoseForTest('p6', 660, 420, Math.PI);
+  for (let i = 0; i < 125; i++) combatMode.step(PHYSICS_TICK_MS);
+
+  combatMode.applyInput('p1', { seq: 10, moveX: 0, moveY: 0, action: true });
+  combatMode.applyInput('p2', { seq: 10, moveX: 0, moveY: 0, action: true });
+  combatMode.applyInput('p3', { seq: 10, moveX: 0, moveY: 0, action: true });
+  combatMode.step(PHYSICS_TICK_MS);
+  combatMode.applyInput('p1', { seq: 11, moveX: 0, moveY: 0, action: false });
+  combatMode.applyInput('p2', { seq: 11, moveX: 0, moveY: 0, action: false });
+  combatMode.applyInput('p3', { seq: 11, moveX: 0, moveY: 0, action: false });
+
+  let bannerSnap: GameSnapshot | null = null;
+  for (let i = 0; i < 60; i++) {
+    combatMode.step(PHYSICS_TICK_MS);
+    const snap = combatMode.getSnapshot(1000 + i, 'playing', 0);
+    if (snap.roundBanner) {
+      bannerSnap = snap;
+      break;
+    }
+  }
+  assert.ok(bannerSnap, 'Expected roundBanner after eliminating all 3 Blue tanks');
+  assert.equal(bannerSnap.roundBanner, 'Red Team Scores!');
+  assert.deepEqual(bannerSnap.teamScores, [1, 0], 'Red teamScores must increment to [1, 0]');
+
+  // Wait for round reset and verify Red/Blue swapped sides!
+  for (let i = 0; i < 150; i++) {
+    combatMode.step(PHYSICS_TICK_MS);
+    if (!combatMode.getSnapshot(2000 + i, 'playing', 0).roundBanner) break;
+  }
+  const r2RedXs = ['p1', 'p2', 'p3'].map((id) => combatMode.getTankDebug(id)!.x);
+  const r2BlueXs = ['p4', 'p5', 'p6'].map((id) => combatMode.getTankDebug(id)!.x);
+  const r2RedOnLeft = Math.max(...r2RedXs) <= Math.min(...r2BlueXs);
+  const r2BlueOnLeft = Math.max(...r2BlueXs) <= Math.min(...r2RedXs);
+  assert.ok(r2RedOnLeft || r2BlueOnLeft, 'Round 2 3v3 must still place squads on opposite sides');
+  assert.equal(
+    r2RedOnLeft,
+    !r1RedWasOnLeft,
+    'Round 2 3v3 must swap Red and Blue sides'
+  );
+  combatMode.destroy();
+
+  console.log(
+    '[PASS] Tank 3v3 Mode: opposite-side squad spawns across 14 maps, side swap, non-lethal 3-player friendly fire & teamScores verified'
+  );
+}
+
+function testMidMatchRemovePlayer(): void {
+  // 1. TankMode 2-player FFA: removePlayer removes body and ends round/match for survivor
+  const tankMode = new TankMode();
+  tankMode.init(makePlayers(2), makeTankSettings({ tankMap: 'rocks', tankWinScore: 1 }));
+  const bodiesBefore = tankMode.getWorldBodyCountDebug();
+  tankMode.removePlayer('p2');
+  assert.equal(tankMode.getTankDebug('p2'), undefined, 'Removed tank must not exist');
+  assert.equal(tankMode.getWorldBodyCountDebug(), bodiesBefore - 1, 'World body count must drop by 1');
+  const over = tankMode.isGameOver();
+  assert.equal(over.over, true, 'Removing last opponent in winScore=1 must trigger game over');
+  assert.equal(over.winnerText, 'Player 1 Wins!');
+  tankMode.destroy();
+
+  // 2. GameLoop.removePlayer in Tank mode
+  const { io } = createMockServer();
+  const tankPlayers = makePlayers(3).map((p, idx) => ({ ...p, isBot: idx === 2 }));
+  const tankLoop = new GameLoop(io, 'REM1', 'tank', tankPlayers, makeTankSettings({ tankMap: 'rocks', tankWinScore: 1 }));
+  tankLoop.stepHeadlessForTest(1);
+  tankLoop.removePlayer('p3');
+  const afterRemove1 = tankLoop.stepHeadlessForTest(1)!;
+  assert.equal(
+    afterRemove1.entities.filter((e) => e.kind === 'tank').length,
+    2,
+    'GameLoop should have 2 tanks after removing p3'
+  );
+  tankLoop.removePlayer('p2');
+  const afterRemove2 = tankLoop.stepHeadlessForTest(1)!;
+  assert.equal(afterRemove2.phase, 'gameover', 'Removing p2 with 1 tank left must trigger gameover');
+  assert.equal(afterRemove2.winnerText, 'Player 1 Wins!');
+  tankLoop.destroy();
+
+  console.log('[PASS] Mid-Match removePlayer: body cleanup & survivor round/game-over verified');
+}
+
+function make2v2v2Players(): PlayerInfo[] {
+  const players = makePlayers(6);
+  for (let i = 0; i < 6; i++) {
+    players[i].team = (Math.floor(i / 2) as 0 | 1 | 2);
+  }
+  return players;
+}
+
+function findOptimalTriZones(mapId: TankMapId): [[number, number], [number, number], [number, number]] {
+  const spawns = TANK_MAPS[mapId].spawns;
+  const indices = [0, 1, 2, 3, 4, 5];
+  const dist = (a: number, b: number) => Math.hypot(spawns[a].x - spawns[b].x, spawns[a].y - spawns[b].y);
+
+  let bestZones: [[number, number], [number, number], [number, number]] = [
+    [0, 1],
+    [2, 3],
+    [4, 5],
+  ];
+  let bestDist = Infinity;
+
+  for (let j0 = 1; j0 < 6; j0++) {
+    const rem1 = indices.filter((idx) => idx !== 0 && idx !== j0);
+    const pair0: [number, number] = [0, j0];
+    const d0 = dist(pair0[0], pair0[1]);
+    for (let j1 = 1; j1 < rem1.length; j1++) {
+      const pair1: [number, number] = [rem1[0], rem1[j1]];
+      const pair2Raw = rem1.filter((_, idx) => idx !== 0 && idx !== j1);
+      const pair2: [number, number] = [pair2Raw[0], pair2Raw[1]];
+      const total = d0 + dist(pair1[0], pair1[1]) + dist(pair2[0], pair2[1]);
+      if (total < bestDist) {
+        bestDist = total;
+        bestZones = [pair0, pair1, pair2];
+      }
+    }
+  }
+  return bestZones;
+}
+
+function identifyZoneIndex(
+  mapId: TankMapId,
+  zones: [[number, number], [number, number], [number, number]],
+  coords: Array<{ x: number; y: number }>
+): number {
+  const spawns = TANK_MAPS[mapId].spawns;
+  for (let z = 0; z < 3; z++) {
+    const [a, b] = zones[z];
+    const sa = spawns[a];
+    const sb = spawns[b];
+    const matchesDirect =
+      Math.hypot(coords[0].x - sa.x, coords[0].y - sa.y) < 1 &&
+      Math.hypot(coords[1].x - sb.x, coords[1].y - sb.y) < 1;
+    const matchesSwap =
+      Math.hypot(coords[0].x - sb.x, coords[0].y - sb.y) < 1 &&
+      Math.hypot(coords[1].x - sa.x, coords[1].y - sa.y) < 1;
+    if (matchesDirect || matchesSwap) return z;
+  }
+  return -1;
+}
+
+function testTank2v2v2ThreeTeams(): void {
+  const tankMapIds = Object.keys(TANK_MAPS) as TankMapId[];
+
+  // 1. All 14 maps: 6 tanks spawn safely in 3 optimal squad zones, team colors & snapshot verified
+  for (const mapId of tankMapIds) {
+    const mode = new TankMode();
+    const players = make2v2v2Players();
+    mode.init(players, makeTankSettings({ tankMap: mapId, tankFormat: '2v2v2', tankReloadMs: 2000 }));
+
+    const initSnap = mode.getSnapshot(0, 'playing', 0);
+    assert.equal(initSnap.tankFormat, '2v2v2', `${mapId}: snapshot must report tankFormat='2v2v2'`);
+    assert.equal(initSnap.teamMode, true, `${mapId}: snapshot must report teamMode=true`);
+    assert.deepEqual(initSnap.teamScores, [0, 0, 0], `${mapId}: initial teamScores must be [0, 0, 0]`);
+
+    const tankEntities = initSnap.entities.filter((e) => e.kind === 'tank');
+    assert.equal(tankEntities.length, 6, `${mapId}: expected 6 tanks in 2v2v2`);
+    for (const ent of tankEntities) {
+      const teamIdx = ent.team ?? 0;
+      assert.equal(
+        ent.color,
+        TEAM_COLORS[teamIdx],
+        `${mapId}: tank ${ent.id} on team ${teamIdx} should have color ${TEAM_COLORS[teamIdx]}`
+      );
+    }
+
+    const optimalZones = findOptimalTriZones(mapId);
+    const teamCoords: [Array<{ x: number; y: number }>, Array<{ x: number; y: number }>, Array<{ x: number; y: number }>] = [
+      [],
+      [],
+      [],
+    ];
+    const allCoords: Array<{ x: number; y: number }> = [];
+
+    for (const p of players) {
+      const dbg = mode.getTankDebug(p.id)!;
+      assert.ok(dbg && dbg.alive, `${mapId}: 2v2v2 player ${p.id} should spawn alive`);
+      assert.equal(
+        circleOverlapsTankMap(mapId, dbg.x, dbg.y, TANK_CONFIG.radius),
+        false,
+        `${mapId}: 2v2v2 spawn for ${p.id} overlaps obstacle`
+      );
+      teamCoords[p.team].push({ x: dbg.x, y: dbg.y });
+      allCoords.push({ x: dbg.x, y: dbg.y });
+      mode.applyInput(p.id, { seq: 1, moveX: 0.2, moveY: 1, action: true });
+    }
+
+    for (let i = 0; i < allCoords.length; i++) {
+      for (let j = i + 1; j < allCoords.length; j++) {
+        const d = Math.hypot(allCoords[i].x - allCoords[j].x, allCoords[i].y - allCoords[j].y);
+        assert.ok(d >= TANK_CONFIG.radius * 2, `${mapId}: 2v2v2 spawns (${i},${j}) overlap`);
+      }
+    }
+
+    const assignedZones = [0, 1, 2].map((t) => identifyZoneIndex(mapId, optimalZones, teamCoords[t]));
+    assert.ok(
+      assignedZones.every((z) => z >= 0) && new Set(assignedZones).size === 3,
+      `${mapId}: 2v2v2 teams must occupy 3 distinct optimal squad zones, got [${assignedZones.join(',')}]`
+    );
+
+    for (let tick = 0; tick < 60; tick++) {
+      mode.step(PHYSICS_TICK_MS);
+    }
+    const simSnap = mode.getSnapshot(60, 'playing', 0);
+    for (const ent of simSnap.entities) {
+      assert.ok(Number.isFinite(ent.x) && Number.isFinite(ent.y), `${mapId}: 2v2v2 non-finite coords`);
+    }
+    mode.destroy();
+  }
+
+  // 2. Green friendly fire non-lethal, Green scoring + winScore victory, and Round 2 zone rotation
+  const combatMode = new TankMode();
+  const combatPlayers = make2v2v2Players();
+  combatMode.init(
+    combatPlayers,
+    makeTankSettings({ tankMap: 'octagon', tankFormat: '2v2v2', tankWinScore: 2, tankReloadMs: 2000 })
+  );
+
+  const octZones = findOptimalTriZones('octagon');
+  const r1Zones = [0, 1, 2].map((t) => {
+    const pair = combatPlayers
+      .filter((p) => p.team === t)
+      .map((p) => {
+        const dbg = combatMode.getTankDebug(p.id)!;
+        return { x: dbg.x, y: dbg.y };
+      });
+    return identifyZoneIndex('octagon', octZones, pair);
+  });
+  assert.equal(new Set(r1Zones).size, 3, 'Octagon Round 1 must assign 3 distinct zones');
+
+  // Test friendly fire between Green teammates (p5 -> p6) in open center clearing
+  combatMode.setTankPoseForTest('p1', 200, 160, Math.PI);
+  combatMode.setTankPoseForTest('p2', 200, 560, Math.PI);
+  combatMode.setTankPoseForTest('p3', 1080, 160, 0);
+  combatMode.setTankPoseForTest('p4', 1080, 560, 0);
+  combatMode.setTankPoseForTest('p5', 560, 360, 0);
+  combatMode.setTankPoseForTest('p6', 650, 360, Math.PI);
+
+  const p6Before = combatMode.getTankDebug('p6')!;
+  combatMode.applyInput('p5', { seq: 1, moveX: 0, moveY: 0, action: true });
+  combatMode.step(PHYSICS_TICK_MS);
+  combatMode.applyInput('p5', { seq: 2, moveX: 0, moveY: 0, action: false });
+  for (let i = 0; i < 35; i++) combatMode.step(PHYSICS_TICK_MS);
+  const p6After = combatMode.getTankDebug('p6')!;
+  assert.equal(p6After.alive, true, '2v2v2 Green friendly fire p5 -> p6 must be non-lethal');
+  assert.ok(Math.hypot(p6After.x - p6Before.x, p6After.y - p6Before.y) > 3, 'p6 must receive friendly knockback');
+
+  // Wait for p5 reload (2000ms), then have Green (p5, p6) eliminate Red (p1, p2) & Blue (p3, p4)
+  for (let i = 0; i < 125; i++) combatMode.step(PHYSICS_TICK_MS);
+  combatMode.setTankPoseForTest('p5', 540, 290, 0);
+  combatMode.setTankPoseForTest('p1', 620, 290, Math.PI);
+  combatMode.setTankPoseForTest('p3', 700, 290, Math.PI);
+  combatMode.setTankPoseForTest('p6', 540, 430, 0);
+  combatMode.setTankPoseForTest('p2', 620, 430, Math.PI);
+  combatMode.setTankPoseForTest('p4', 700, 430, Math.PI);
+
+  // Shoot p1 and p2 first
+  combatMode.applyInput('p5', { seq: 10, moveX: 0, moveY: 0, action: true });
+  combatMode.applyInput('p6', { seq: 10, moveX: 0, moveY: 0, action: true });
+  combatMode.step(PHYSICS_TICK_MS);
+  combatMode.applyInput('p5', { seq: 11, moveX: 0, moveY: 0, action: false });
+  combatMode.applyInput('p6', { seq: 11, moveX: 0, moveY: 0, action: false });
+  for (let i = 0; i < 40; i++) combatMode.step(PHYSICS_TICK_MS);
+  assert.equal(combatMode.getTankDebug('p1')!.alive, false, 'Red p1 should be eliminated');
+  assert.equal(combatMode.getTankDebug('p2')!.alive, false, 'Red p2 should be eliminated');
+  assert.equal(combatMode.getSnapshot(500, 'playing', 0).roundBanner, undefined, 'Round must continue with Blue & Green alive');
+
+  // Reload and eliminate Blue (p3, p4)
+  for (let i = 0; i < 125; i++) combatMode.step(PHYSICS_TICK_MS);
+  combatMode.setTankPoseForTest('p5', 560, 290, 0);
+  combatMode.setTankPoseForTest('p3', 650, 290, Math.PI);
+  combatMode.setTankPoseForTest('p6', 560, 430, 0);
+  combatMode.setTankPoseForTest('p4', 650, 430, Math.PI);
+  combatMode.applyInput('p5', { seq: 12, moveX: 0, moveY: 0, action: true });
+  combatMode.applyInput('p6', { seq: 12, moveX: 0, moveY: 0, action: true });
+  combatMode.step(PHYSICS_TICK_MS);
+  combatMode.applyInput('p5', { seq: 13, moveX: 0, moveY: 0, action: false });
+  combatMode.applyInput('p6', { seq: 13, moveX: 0, moveY: 0, action: false });
+
+  let r1BannerSnap: GameSnapshot | null = null;
+  for (let i = 0; i < 60; i++) {
+    combatMode.step(PHYSICS_TICK_MS);
+    const snap = combatMode.getSnapshot(700 + i, 'playing', 0);
+    if (snap.roundBanner) {
+      r1BannerSnap = snap;
+      break;
+    }
+  }
+  assert.ok(r1BannerSnap, 'Expected roundBanner after Green eliminates Red & Blue');
+  assert.deepEqual(r1BannerSnap.teamScores, [0, 0, 1], 'Green teamScores[2] must equal 1');
+  assert.ok(r1BannerSnap.roundBanner?.includes('Green'), `roundBanner should mention 'Green', got "${r1BannerSnap.roundBanner}"`);
+  assert.equal(combatMode.isGameOver().over, false, 'Match should continue at 1/2 winScore');
+
+  // Advance to Round 2 and verify all 3 teams rotate to different squad zones
+  for (let i = 0; i < 150; i++) {
+    combatMode.step(PHYSICS_TICK_MS);
+    if (!combatMode.getSnapshot(900 + i, 'playing', 0).roundBanner) break;
+  }
+  const r2Zones = [0, 1, 2].map((t) => {
+    const pair = combatPlayers
+      .filter((p) => p.team === t)
+      .map((p) => {
+        const dbg = combatMode.getTankDebug(p.id)!;
+        return { x: dbg.x, y: dbg.y };
+      });
+    return identifyZoneIndex('octagon', octZones, pair);
+  });
+  assert.equal(new Set(r2Zones).size, 3, 'Octagon Round 2 must assign 3 distinct zones');
+  for (let t = 0; t < 3; t++) {
+    assert.notEqual(
+      r2Zones[t],
+      r1Zones[t],
+      `Team ${TEAM_NAMES[t]} must rotate to a different zone on Round 2 (was ${r1Zones[t]}, got ${r2Zones[t]})`
+    );
+  }
+
+  // Round 2: Green eliminates Red & Blue again -> winScore=2 -> 'Green Team Wins!'
+  combatMode.setTankPoseForTest('p5', 540, 290, 0);
+  combatMode.setTankPoseForTest('p1', 620, 290, Math.PI);
+  combatMode.setTankPoseForTest('p3', 700, 290, Math.PI);
+  combatMode.setTankPoseForTest('p6', 540, 430, 0);
+  combatMode.setTankPoseForTest('p2', 620, 430, Math.PI);
+  combatMode.setTankPoseForTest('p4', 700, 430, Math.PI);
+  combatMode.applyInput('p5', { seq: 20, moveX: 0, moveY: 0, action: true });
+  combatMode.applyInput('p6', { seq: 20, moveX: 0, moveY: 0, action: true });
+  combatMode.step(PHYSICS_TICK_MS);
+  combatMode.applyInput('p5', { seq: 21, moveX: 0, moveY: 0, action: false });
+  combatMode.applyInput('p6', { seq: 21, moveX: 0, moveY: 0, action: false });
+  for (let i = 0; i < 165; i++) combatMode.step(PHYSICS_TICK_MS);
+
+  combatMode.setTankPoseForTest('p5', 560, 290, 0);
+  combatMode.setTankPoseForTest('p3', 650, 290, Math.PI);
+  combatMode.setTankPoseForTest('p6', 560, 430, 0);
+  combatMode.setTankPoseForTest('p4', 650, 430, Math.PI);
+  combatMode.applyInput('p5', { seq: 22, moveX: 0, moveY: 0, action: true });
+  combatMode.applyInput('p6', { seq: 22, moveX: 0, moveY: 0, action: true });
+  combatMode.step(PHYSICS_TICK_MS);
+  combatMode.applyInput('p5', { seq: 23, moveX: 0, moveY: 0, action: false });
+  combatMode.applyInput('p6', { seq: 23, moveX: 0, moveY: 0, action: false });
+
+  for (let i = 0; i < 60; i++) {
+    combatMode.step(PHYSICS_TICK_MS);
+    if (combatMode.isGameOver().over) break;
+  }
+  const winState = combatMode.isGameOver();
+  assert.equal(winState.over, true, 'Green reaching winScore=2 must end match');
+  assert.equal(winState.winnerText, 'Green Team Wins!');
+  const winSnap = combatMode.getSnapshot(1400, 'gameover', 0);
+  assert.deepEqual(winSnap.teamScores, [0, 0, 2]);
+  combatMode.destroy();
+
+  // 3. Mid-match removePlayer in 2v2v2: removing last Red leaves Blue + Green alive; removing Blue awards Green
+  const remMode = new TankMode();
+  const remPlayers = [
+    make2v2v2Players()[0], // Red p1
+    make2v2v2Players()[2], // Blue p3
+    make2v2v2Players()[4], // Green p5
+  ];
+  remMode.init(remPlayers, makeTankSettings({ tankMap: 'rocks', tankFormat: '2v2v2', tankWinScore: 2 }));
+  remMode.removePlayer('p1');
+  const afterRedRem = remMode.getSnapshot(10, 'playing', 0);
+  assert.equal(afterRedRem.roundBanner, undefined, 'Removing last Red with Blue & Green alive must continue round');
+  remMode.removePlayer('p3');
+  const afterBlueRem = remMode.getSnapshot(11, 'playing', 0);
+  assert.deepEqual(afterBlueRem.teamScores, [0, 0, 1], 'Removing last Blue leaves only Green -> Green scores 1');
+  assert.ok(afterBlueRem.roundBanner?.includes('Green'));
+  remMode.destroy();
+
+  // 4. RoomManager 2v2v2 balancing, team switching, validation & mode/format cleanup
+  const { io, roomStates, errors } = createMockServer();
+  const manager = new RoomManager(io);
+  manager.createRoom('host-1', 'Host');
+  manager.updateSettings('host-1', { tankFormat: '2v2v2' });
+  manager.addBot('host-1');
+  manager.addBot('host-1');
+  let rmState = roomStates[roomStates.length - 1];
+  assert.deepEqual(
+    [0, 1, 2].map((t) => rmState.players.filter((p) => p.team === t).length),
+    [1, 1, 1],
+    '3 players in 2v2v2 must balance to 1v1v1'
+  );
+
+  // Add 3 more bots -> 2v2v2
+  manager.addBot('host-1');
+  manager.addBot('host-1');
+  manager.addBot('host-1');
+  rmState = roomStates[roomStates.length - 1];
+  assert.deepEqual(
+    [0, 1, 2].map((t) => rmState.players.filter((p) => p.team === t).length),
+    [2, 2, 2],
+    '6 players in 2v2v2 must balance to 2v2v2'
+  );
+
+  // Click-to-cycle when all other teams are full (2/2) must emit error
+  const prevErrCount = errors.length;
+  manager.switchTeam('host-1');
+  assert.equal(errors.length, prevErrCount + 1, 'Switching when all teams full in 2v2v2 must emit error');
+
+  // Switch format to 3v3 -> cleans up team === 2 back to 0 | 1
+  manager.updateSettings('host-1', { tankFormat: '3v3' });
+  rmState = roomStates[roomStates.length - 1];
+  assert.ok(
+    rmState.players.every((p) => p.team === 0 || p.team === 1),
+    'Switching from 2v2v2 to 3v3 must reassign all Green (team 2) players to Red/Blue'
+  );
+
+  // Switch back to 2v2v2 -> rebalances 3v3 into 2v2v2; then switch to ffa -> cleans up team === 2
+  manager.updateSettings('host-1', { tankFormat: '2v2v2' });
+  rmState = roomStates[roomStates.length - 1];
+  assert.deepEqual(
+    [0, 1, 2].map((t) => rmState.players.filter((p) => p.team === t).length),
+    [2, 2, 2],
+    'Switching from 3v3 to 2v2v2 must rebalance 6 players to 2v2v2'
+  );
+  manager.updateSettings('host-1', { tankFormat: 'ffa' });
+  rmState = roomStates[roomStates.length - 1];
+  assert.ok(
+    rmState.players.every((p) => p.team === 0 || p.team === 1),
+    'Switching tankFormat from 2v2v2 to ffa must reassign all Green (team 2) players'
+  );
+  manager.handleDisconnect('host-1');
+
+  // 5. Direct team picking, host team assignment, and host team locking (toggleTeamLock)
+  manager.createRoom('host-1', 'Host');
+  manager.updateSettings('host-1', { tankFormat: '2v2v2' });
+  const lockRoomCode = roomStates[roomStates.length - 1].code;
+  const p2 = 'p2-lock-test';
+  manager.joinRoom(p2, lockRoomCode, 'PlayerTwo');
+
+  // Unlocked non-host player can pick their own team directly
+  manager.switchTeam(p2, undefined, 2);
+  rmState = roomStates[roomStates.length - 1];
+  assert.equal(rmState.players.find((p) => p.id === p2)?.team, 2, 'Unlocked p2 should be able to pick Green (team 2)');
+  assert.equal(rmState.players.find((p) => p.id === p2)?.teamLocked, false, 'Joined player must default teamLocked=false');
+
+  // Host locks p2 -> p2 self-switch is rejected with room:error and team stays unchanged
+  manager.toggleTeamLock('host-1', p2, true);
+  rmState = roomStates[roomStates.length - 1];
+  assert.equal(rmState.players.find((p) => p.id === p2)?.teamLocked, true, 'Host toggleTeamLock(true) must lock p2');
+
+  const lockErrCount = errors.length;
+  manager.switchTeam(p2, undefined, 1);
+  assert.equal(errors.length, lockErrCount + 1, 'Locked p2 switching own team must emit room:error');
+  assert.ok(
+    errors[errors.length - 1].toLowerCase().includes('locked'),
+    `Expected locked error message, got "${errors[errors.length - 1]}"`
+  );
+  rmState = roomStates[roomStates.length - 1];
+  assert.equal(rmState.players.find((p) => p.id === p2)?.team, 2, 'Locked p2 team must stay unchanged after rejected switch');
+
+  // Host can still reassign locked p2
+  manager.switchTeam('host-1', p2, 0);
+  rmState = roomStates[roomStates.length - 1];
+  assert.equal(rmState.players.find((p) => p.id === p2)?.team, 0, 'Host must be able to reassign locked p2 to Red (team 0)');
+  assert.equal(rmState.players.find((p) => p.id === p2)?.teamLocked, true, 'Host reassignment must preserve teamLocked=true');
+
+  // Host unlocks p2 -> p2 can switch teams again
+  manager.toggleTeamLock('host-1', p2);
+  rmState = roomStates[roomStates.length - 1];
+  assert.equal(rmState.players.find((p) => p.id === p2)?.teamLocked, false, 'Host toggleTeamLock() must unlock p2');
+  manager.switchTeam(p2, undefined, 2);
+  rmState = roomStates[roomStates.length - 1];
+  assert.equal(rmState.players.find((p) => p.id === p2)?.team, 2, 'Unlocked p2 should be able to pick team 2 again');
+
+  manager.handleDisconnect(p2);
+  manager.handleDisconnect('host-1');
+
+  console.log(
+    '[PASS] Tank 2v2v2 Three-Team Mode: 3 squad zones across 14 maps, zone rotation, friendly fire, Green win, removePlayer & RoomManager verified'
+  );
+}
+
 testTankTreadControls();
 testBulletBounceAndDestroy();
 testReloadTimer();
 testSelfBulletKnockback();
-testAllTankMapsAndTracks();
+testAllTankMaps();
 testLerpAngle();
 testRoomManagerAddBot();
-testRaceBarriersAndSpawns();
-testSoccerGoalSizes();
 testTank2v2FriendlyFire();
 testTankBotNavigation();
 testTankDesiredAngleAndSeq();
@@ -2204,4 +2707,7 @@ testXCutterSeamDebounce();
 testTankPlaylistStageRotation();
 testTankRandomStageRotation();
 testColorsAndTankCustomization();
+testTank3v3SquadSpawnsAndCombat();
+testTank2v2v2ThreeTeams();
+testMidMatchRemovePlayer();
 console.log('ALL VERIFICATION CHECKS PASSED');

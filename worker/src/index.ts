@@ -217,8 +217,32 @@ export class GameServerDO extends DurableObject<Env> {
         this.roomManager.toggleReady(socketId);
         break;
       }
+      case SOCKET_EVENTS.ROOM_SWITCH_TEAM: {
+        const playerId = typeof payload?.playerId === 'string' ? payload.playerId : undefined;
+        const team =
+          payload?.team === 0 || payload?.team === 1 || payload?.team === 2
+            ? payload.team
+            : undefined;
+        this.roomManager.switchTeam(socketId, playerId, team);
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_TOGGLE_TEAM_LOCK: {
+        const playerId = typeof payload?.playerId === 'string' ? payload.playerId : '';
+        const locked = typeof payload?.locked === 'boolean' ? payload.locked : undefined;
+        if (playerId) {
+          this.roomManager.toggleTeamLock(socketId, playerId, locked);
+        }
+        break;
+      }
       case SOCKET_EVENTS.ROOM_ADD_BOT: {
         this.roomManager.addBot(socketId);
+        break;
+      }
+      case SOCKET_EVENTS.ROOM_KICK: {
+        const playerId = typeof payload?.playerId === 'string' ? payload.playerId : '';
+        if (playerId) {
+          this.roomManager.kickPlayer(socketId, playerId);
+        }
         break;
       }
       case SOCKET_EVENTS.ROOM_START: {

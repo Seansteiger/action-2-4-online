@@ -1,7 +1,4 @@
 import {
-  ARENA_HEIGHT,
-  ARENA_WIDTH,
-  type RaceTrackId,
   type TankMapId,
   type TankMapTheme,
 } from './constants.js';
@@ -550,6 +547,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 996.8, y: 113.6, angle: 2.537 },
       { x: 1053.4, y: 434.2, angle: -2.964 },
       { x: 281.3, y: 553.9, angle: -0.496 },
+      { x: 600, y: 220, angle: 1.292 },
+      { x: 640, y: 580, angle: -1.571 },
     ],
     obstacles: [
       { id: 'rocks_cliff_0', kind: 'poly', style: 'rock', points: [{ x: 38.0, y: 149.2 }, { x: 50.7, y: 169.9 }, { x: 77.4, y: 223.4 }, { x: 100.4, y: 285.4 }, { x: 118.7, y: 349.9 }, { x: 131.4, y: 410.2 }, { x: 137.4, y: 460.3 }, { x: 135.8, y: 493.7 }, { x: 107.6, y: 660.2 }, { x: -6.0, y: 726.0 }] },
@@ -624,6 +623,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 939.5, y: 364.0, angle: -3.128 },
       { x: 603.2, y: 494.3, angle: -1.303 },
       { x: 329.9, y: 363.7, angle: -0.012 },
+      { x: 140, y: 110, angle: 0.464 },
+      { x: 1140, y: 610, angle: -2.678 },
     ],
     obstacles: [
       { id: 'big_block_cliff_0', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1253.9, y: 674.8 }, { x: 1251.2, y: 362.5 }, { x: 1251.4, y: 201.0 }, { x: 1253.0, y: 57.2 }, { x: 1286.0, y: -6.0 }] },
@@ -729,6 +730,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 989.1, y: 96.3, angle: 2.495 },
       { x: 1151.2, y: 474.9, angle: -2.921 },
       { x: 236.4, y: 616.6, angle: -0.551 },
+      { x: 540, y: 80, angle: 1.228 },
+      { x: 720, y: 460, angle: -2.246 },
     ],
     obstacles: [
       { id: 'stony_wood_cliff_0', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1254.0, y: 663.4 }, { x: 1251.9, y: 529.6 }, { x: 1249.9, y: 283.7 }, { x: 1251.0, y: 53.6 }, { x: 1286.0, y: -6.0 }] },
@@ -842,6 +845,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 277.3, y: 517.4, angle: -0.396 },
       { x: 858.6, y: 526.2, angle: -2.543 },
       { x: 295.7, y: 199.0, angle: 0.437 },
+      { x: 631, y: 76, angle: Math.PI / 2 },
+      { x: 1200, y: 640, angle: -2.678 },
     ],
     obstacles: [
       { id: 'fortress_cliff_0', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1253.8, y: 666.2 }, { x: 1250.3, y: 414.7 }, { x: 1248.8, y: 222.9 }, { x: 1249.6, y: 41.0 }, { x: 1286.0, y: -6.0 }] },
@@ -896,6 +901,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 971.8, y: 365.1, angle: -3.126 },
       { x: 490.8, y: 251.1, angle: 0.712 },
       { x: 738.1, y: 416.5, angle: -2.451 },
+      { x: 100, y: 100, angle: 0.449 },
+      { x: 1180, y: 620, angle: -2.693 },
     ],
     obstacles: [
       { id: 'spiral_cliff_0', kind: 'poly', style: 'rock', points: [{ x: -6.0, y: -6.0 }, { x: 1286.0, y: -6.0 }, { x: 1258.0, y: 22.0 }, { x: 22.0, y: 22.0 }] },
@@ -1020,6 +1027,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 751.6, y: 214.0, angle: 2.223 },
       { x: 980.1, y: 396.9, angle: -3.034 },
       { x: 534.2, y: 584.7, angle: -1.131 },
+      { x: 140, y: 600, angle: -0.448 },
+      { x: 1140, y: 120, angle: 2.694 },
     ],
     obstacles: [
       { id: 'zones_cliff_0', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1254.0, y: 507.1 }, { x: 1251.4, y: 419.1 }, { x: 1286.0, y: -6.0 }] },
@@ -1103,6 +1112,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 949.1, y: 165.7, angle: 2.580 },
       { x: 1141.6, y: 509.1, angle: -2.853 },
       { x: 434.8, y: 639.4, angle: -0.907 },
+      { x: 560, y: 120, angle: 1.249 },
+      { x: 760, y: 480, angle: -2.356 },
     ],
     obstacles: [
       { id: 'edgy_cliff_0', kind: 'poly', style: 'rock', points: [{ x: 1286.0, y: 726.0 }, { x: 1254.0, y: 545.0 }, { x: 1251.9, y: 484.7 }, { x: 1286.0, y: -6.0 }] },
@@ -1147,6 +1158,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 1065, y: 170, angle: (3 * Math.PI) / 4 },
       { x: 215, y: 550, angle: -Math.PI / 4 },
       { x: 1065, y: 550, angle: (-3 * Math.PI) / 4 },
+      { x: 640, y: 120, angle: Math.PI / 2 },
+      { x: 640, y: 600, angle: -Math.PI / 2 },
     ],
     staticPolygons: [
       ...makeCornerWedges(220),
@@ -1166,6 +1179,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 1115, y: 165, angle: (3 * Math.PI) / 4 },
       { x: 165, y: 555, angle: -Math.PI / 4 },
       { x: 1115, y: 555, angle: (-3 * Math.PI) / 4 },
+      { x: 640, y: 120, angle: Math.PI / 2 },
+      { x: 640, y: 600, angle: -Math.PI / 2 },
     ],
     staticPolygons: [
       ...makeCornerWedges(140),
@@ -1189,6 +1204,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 1170, y: 105, angle: (3 * Math.PI) / 4 },
       { x: 110, y: 615, angle: -Math.PI / 4 },
       { x: 1170, y: 615, angle: (-3 * Math.PI) / 4 },
+      { x: 640, y: 120, angle: Math.PI / 2 },
+      { x: 640, y: 600, angle: -Math.PI / 2 },
     ],
     staticPolygons: Array.from({ length: 10 }, (_, i) => {
       const theta = (i * Math.PI * 2) / 10;
@@ -1208,6 +1225,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 1165, y: 110, angle: (3 * Math.PI) / 4 },
       { x: 115, y: 610, angle: -Math.PI / 4 },
       { x: 1165, y: 610, angle: (-3 * Math.PI) / 4 },
+      { x: 640, y: 100, angle: Math.PI / 2 },
+      { x: 640, y: 620, angle: -Math.PI / 2 },
     ],
     staticPolygons: [
       ...makeChevronPair(640, 272, 90, 150, 38),
@@ -1226,6 +1245,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 1075, y: 155, angle: (3 * Math.PI) / 4 },
       { x: 205, y: 565, angle: -Math.PI / 4 },
       { x: 1075, y: 565, angle: (-3 * Math.PI) / 4 },
+      { x: 640, y: 110, angle: Math.PI / 2 },
+      { x: 640, y: 610, angle: -Math.PI / 2 },
     ],
     staticPolygons: [...makeCornerWedges(160)],
     rotators: [
@@ -1251,6 +1272,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 1185, y: 95, angle: (3 * Math.PI) / 4 },
       { x: 95, y: 625, angle: -Math.PI / 4 },
       { x: 1185, y: 625, angle: (-3 * Math.PI) / 4 },
+      { x: 620, y: 80, angle: 1.499 },
+      { x: 660, y: 640, angle: -1.642 },
     ],
     staticPolygons: slantAlleyData.staticPolygons,
     shortcutGates: slantAlleyData.shortcutGates,
@@ -1272,6 +1295,8 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
       { x: 1170, y: 105, angle: (3 * Math.PI) / 4 },
       { x: 110, y: 615, angle: -Math.PI / 4 },
       { x: 1170, y: 615, angle: (-3 * Math.PI) / 4 },
+      { x: 400, y: 120, angle: Math.PI / 4 },
+      { x: 880, y: 600, angle: (-3 * Math.PI) / 4 },
     ],
     staticPolygons: [
       ensureClockwise([
@@ -1307,187 +1332,3 @@ export const TANK_MAPS: Record<TankMapId, TankMapDef> = {
     ],
   }),
 };
-
-export interface TrackSample {
-  x: number;
-  y: number;
-  tx: number;
-  ty: number;
-  nx: number;
-  ny: number;
-}
-
-export interface RaceTrackDef {
-  id: RaceTrackId;
-  name: string;
-  description: string;
-  roadHalfWidth: number;
-  barrierOffset: number;
-  samples: ReadonlyArray<TrackSample>;
-  checkpointIndices: ReadonlyArray<number>;
-}
-
-function catmullRomPoint(
-  p0: { x: number; y: number },
-  p1: { x: number; y: number },
-  p2: { x: number; y: number },
-  p3: { x: number; y: number },
-  t: number
-): { x: number; y: number } {
-  const t2 = t * t;
-  const t3 = t2 * t;
-  return {
-    x:
-      0.5 *
-      (2 * p1.x +
-        (-p0.x + p2.x) * t +
-        (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
-        (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
-    y:
-      0.5 *
-      (2 * p1.y +
-        (-p0.y + p2.y) * t +
-        (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
-        (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
-  };
-}
-
-function buildClosedTrackSamples(
-  controlPoints: ReadonlyArray<{ x: number; y: number }>,
-  totalSamples = 96
-): TrackSample[] {
-  const n = controlPoints.length;
-  const denseCount = n * 24;
-  const dense: Array<{ x: number; y: number }> = [];
-
-  for (let i = 0; i < n; i++) {
-    const p0 = controlPoints[(i - 1 + n) % n];
-    const p1 = controlPoints[i];
-    const p2 = controlPoints[(i + 1) % n];
-    const p3 = controlPoints[(i + 2) % n];
-    const segSteps = 24;
-    for (let s = 0; s < segSteps; s++) {
-      dense.push(catmullRomPoint(p0, p1, p2, p3, s / segSteps));
-    }
-  }
-
-  const cumLen = new Float64Array(denseCount + 1);
-  for (let i = 0; i < denseCount; i++) {
-    const a = dense[i];
-    const b = dense[(i + 1) % denseCount];
-    cumLen[i + 1] = cumLen[i] + Math.hypot(b.x - a.x, b.y - a.y);
-  }
-  const totalLength = cumLen[denseCount];
-
-  const points: Array<{ x: number; y: number }> = [];
-  let cursor = 0;
-  for (let i = 0; i < totalSamples; i++) {
-    const targetDist = (i / totalSamples) * totalLength;
-    while (cursor < denseCount - 1 && cumLen[cursor + 1] < targetDist) {
-      cursor += 1;
-    }
-    const segStart = cumLen[cursor];
-    const segEnd = cumLen[cursor + 1];
-    const segFrac = segEnd > segStart ? (targetDist - segStart) / (segEnd - segStart) : 0;
-    const a = dense[cursor];
-    const b = dense[(cursor + 1) % denseCount];
-    points.push({
-      x: a.x + (b.x - a.x) * segFrac,
-      y: a.y + (b.y - a.y) * segFrac,
-    });
-  }
-
-  return points.map((pt, idx) => {
-    const prev = points[(idx - 1 + totalSamples) % totalSamples];
-    const next = points[(idx + 1) % totalSamples];
-    const dx = next.x - prev.x;
-    const dy = next.y - prev.y;
-    const len = Math.hypot(dx, dy) || 1;
-    const tx = dx / len;
-    const ty = dy / len;
-    return {
-      x: pt.x,
-      y: pt.y,
-      tx,
-      ty,
-      nx: -ty,
-      ny: tx,
-    };
-  });
-}
-
-function makeTrack(
-  id: RaceTrackId,
-  name: string,
-  description: string,
-  controlPoints: ReadonlyArray<{ x: number; y: number }>,
-  roadHalfWidth: number
-): RaceTrackDef {
-  const totalSamples = 96;
-  const samples = buildClosedTrackSamples(controlPoints, totalSamples);
-  const checkpointIndices = [16, 32, 48, 64, 80, 0];
-  return {
-    id,
-    name,
-    description,
-    roadHalfWidth,
-    barrierOffset: roadHalfWidth + 14,
-    samples,
-    checkpointIndices,
-  };
-}
-
-export const RACE_TRACKS:Record<RaceTrackId, RaceTrackDef> = {
-  speedway: makeTrack(
-    'speedway',
-    'Coastal Bend',
-    'Sweeping outer curves with a flowing south chicane.',
-    [{ x: 295.0, y: 422.0 }, { x: 316.0, y: 300.0 }, { x: 355.4, y: 198.2 }, { x: 462.7, y: 165.0 }, { x: 577.0, y: 160.8 }, { x: 691.2, y: 168.7 }, { x: 803.5, y: 189.8 }, { x: 902.7, y: 244.0 }, { x: 951.1, y: 344.6 }, { x: 940.4, y: 457.7 }, { x: 875.5, y: 542.8 }, { x: 764.4, y: 530.1 }, { x: 659.3, y: 485.1 }, { x: 554.8, y: 452.0 }, { x: 456.0, y: 528.0 }, { x: 326.0, y: 530.0 }],
-    54
-  ),
-  canyon_hairpin: makeTrack(
-    'canyon_hairpin',
-    'Classic Oval',
-    'High-speed arcade speedway loop built for slipstreaming.',
-    [{ x: 328.9, y: 401.1 }, { x: 331.5, y: 289.3 }, { x: 376.4, y: 189.7 }, { x: 479.0, y: 148.6 }, { x: 590.5, y: 139.1 }, { x: 702.4, y: 142.8 }, { x: 813.9, y: 152.4 }, { x: 909.8, y: 202.2 }, { x: 926.9, y: 311.8 }, { x: 920.4, y: 423.6 }, { x: 882.4, y: 523.6 }, { x: 775.4, y: 554.7 }, { x: 664.5, y: 570.1 }, { x: 552.7, y: 575.0 }, { x: 441.0, y: 568.2 }, { x: 352.0, y: 509.5 }],
-    58
-  ),
-  technical_gp: makeTrack(
-    'technical_gp',
-    'Twin Switchback',
-    'Technical back-to-back hairpins demanding crisp drift control.',
-    [{ x: 684.3, y: 590.8 }, { x: 552.0, y: 598.0 }, { x: 400.0, y: 608.0 }, { x: 280.0, y: 534.0 }, { x: 356.0, y: 444.0 }, { x: 510.0, y: 392.0 }, { x: 520.0, y: 274.0 }, { x: 354.0, y: 230.0 }, { x: 374.0, y: 120.0 }, { x: 532.0, y: 120.0 }, { x: 686.1, y: 134.5 }, { x: 806.3, y: 159.4 }, { x: 851.3, y: 264.2 }, { x: 860.0, y: 382.2 }, { x: 901.2, y: 494.8 }, { x: 804.0, y: 562.6 }],
-    50
-  ),
-  serpent_circuit: makeTrack(
-    'serpent_circuit',
-    'Serpent Championship',
-    'Extended undulating Grand Prix circuit with multi-apex bends.',
-    [{ x: 881.4, y: 312.8 }, { x: 916.0, y: 406.0 }, { x: 1020.0, y: 472.0 }, { x: 1018.0, y: 584.0 }, { x: 900.0, y: 596.0 }, { x: 798.0, y: 516.0 }, { x: 729.1, y: 435.0 }, { x: 624.8, y: 476.9 }, { x: 522.4, y: 530.7 }, { x: 409.6, y: 518.1 }, { x: 390.7, y: 407.2 }, { x: 336.0, y: 304.0 }, { x: 244.0, y: 214.0 }, { x: 332.0, y: 134.0 }, { x: 445.2, y: 148.8 }, { x: 561.5, y: 157.5 }, { x: 629.5, y: 238.9 }, { x: 711.4, y: 255.6 }, { x: 782.8, y: 164.3 }, { x: 862.6, y: 197.5 }],
-    42
-  ),
-};
-
-export function distanceToTrackCenterline(
-  track: RaceTrackDef,
-  px: number,
-  py: number
-): number {
-  let minSq = Infinity;
-  const pts = track.samples;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % pts.length];
-    const abx = b.x - a.x;
-    const aby = b.y - a.y;
-    const abLenSq = abx * abx + aby * aby || 1;
-    const t = Math.max(0, Math.min(1, ((px - a.x) * abx + (py - a.y) * aby) / abLenSq));
-    const cx = a.x + abx * t;
-    const cy = a.y + aby * t;
-    const dx = px - cx;
-    const dy = py - cy;
-    const dSq = dx * dx + dy * dy;
-    if (dSq < minSq) minSq = dSq;
-  }
-  return Math.sqrt(minSq);
-}

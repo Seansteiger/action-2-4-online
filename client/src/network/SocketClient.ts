@@ -14,6 +14,7 @@ import {
   type TankCustomization,
   type TankEmoteEvent,
   type TankEmoteId,
+  type TeamId,
   type VoicePeerState,
   type VoiceSignalPayload,
 } from '@action24/shared';
@@ -52,6 +53,7 @@ export class SocketClient {
 
   private roomStateListeners = new Set<(state: RoomState) => void>();
   private roomLeaveListeners = new Set<() => void>();
+  private kickedListeners = new Set<(reason: string) => void>();
   private snapshotListeners = new Set<(snapshot: GameSnapshot) => void>();
   private errorListeners = new Set<(message: string) => void>();
   private connectionListeners = new Set<(connected: boolean) => void>();
@@ -118,6 +120,10 @@ export class SocketClient {
       this.handleError(message);
     });
 
+    socket.on(SOCKET_EVENTS.ROOM_KICKED, (payload) => {
+      this.handleKicked(payload?.reason || 'You were removed by the host.');
+    });
+
     socket.on(SOCKET_EVENTS.ROOM_EMOTE_EVENT, (ev) => {
       this.handleEmoteEvent(ev);
     });
@@ -168,8 +174,8 @@ export class SocketClient {
     return this.socket?.id ?? null;
   }
 
-  /** Returns the local player's assigned team (0 = Red, 1 = Blue) from room or snapshot state. */
-  getLocalTeam(): 0 | 1 | null {
+  /** Returns the local player's assigned team (0 = Red, 1 = Blue, 2 = Green) from room or snapshot state. */
+  getLocalTeam(): TeamId | null {
     const id = this.getSocketId();
     if (!id) {
       return null;
@@ -255,8 +261,26 @@ export class SocketClient {
     this.emitEvent(SOCKET_EVENTS.ROOM_TOGGLE_READY);
   }
 
+  switchTeam(playerId?: string, team?: TeamId): void {
+    this.emitEvent(SOCKET_EVENTS.ROOM_SWITCH_TEAM, {
+      ...(playerId ? { playerId } : {}),
+      ...(team === 0 || team === 1 || team === 2 ? { team } : {}),
+    });
+  }
+
+  toggleTeamLock(playerId: string, locked?: boolean): void {
+    this.emitEvent(SOCKET_EVENTS.ROOM_TOGGLE_TEAM_LOCK, {
+      playerId,
+      ...(typeof locked === 'boolean' ? { locked } : {}),
+    });
+  }
+
   addBot(): void {
     this.emitEvent(SOCKET_EVENTS.ROOM_ADD_BOT);
+  }
+
+  kickPlayer(playerId: string): void {
+    this.emitEvent(SOCKET_EVENTS.ROOM_KICK, { playerId });
   }
 
   startGame(): void {
@@ -385,6 +409,11 @@ export class SocketClient {
           this.handleError(payload?.message ?? 'Unknown server error.');
           break;
         }
+        case SOCKET_EVENTS.ROOM_KICKED: {
+          const payload = msg.d as { reason?: string } | undefined;
+          this.handleKicked(payload?.reason || 'You were removed by the host.');
+          break;
+        }
         case SOCKET_EVENTS.ROOM_EMOTE_EVENT:
           this.handleEmoteEvent(msg.d as TankEmoteEvent);
           break;
@@ -485,6 +514,14 @@ export class SocketClient {
     }
   }
 
+  private handleKicked(reason: string): void {
+    this.lastRoomState = null;
+    this.clearSnapshots();
+    for (const cb of this.kickedListeners) {
+      cb(reason);
+    }
+  }
+
   private handleEmoteEvent(ev: TankEmoteEvent): void {
     if (!ev) return;
     for (const cb of this.emoteListeners) {
@@ -523,6 +560,13 @@ export class SocketClient {
     this.roomLeaveListeners.add(cb);
     return () => {
       this.roomLeaveListeners.delete(cb);
+    };
+  }
+
+  onKicked(cb: (reason: string) => void): () => void {
+    this.kickedListeners.add(cb);
+    return () => {
+      this.kickedListeners.delete(cb);
     };
   }
 
@@ -721,18 +765,12 @@ export class SocketClient {
           ? prevEntity.reloadPct + (entity.reloadPct - prevEntity.reloadPct) * t
           : entity.reloadPct;
 
-      const boostPct =
-        prevEntity.boostPct !== undefined && entity.boostPct !== undefined
-          ? prevEntity.boostPct + (entity.boostPct - prevEntity.boostPct) * t
-          : entity.boostPct;
-
       return {
         ...entity,
         x: prevEntity.x + dx * t,
         y: prevEntity.y + dy * t,
         angle: lerpAngle(prevEntity.angle, entity.angle, t),
         reloadPct,
-        boostPct,
       };
     });
 

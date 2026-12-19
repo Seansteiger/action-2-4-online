@@ -52,7 +52,7 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
- * Manages low-latency 2-4 player WebRTC mesh voice chat with deterministic
+ * Manages low-latency 2-6 player WebRTC mesh voice chat with deterministic
  * glare-free signaling, echo cancellation, mute control, and speaking detection.
  */
 export class VoiceChatManager {
@@ -69,6 +69,9 @@ export class VoiceChatManager {
   private listeners = new Set<(state: VoiceUiState) => void>();
   private peerConnections = new Map<string, RTCPeerConnection>();
   private pendingIceCandidates = new Map<string, RTCIceCandidateInit[]>();
+  private queuedSignalsWhileConnecting: Array<{ fromId: string; signal: VoiceSignalPayload }> = [];
+  private peerRetryCounts = new Map<string, number>();
+  private peerRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private remoteAudioElements = new Map<string, HTMLAudioElement>();
   private remoteStreams = new Map<string, MediaStream>();
   private localStream: MediaStream | null = null;
@@ -78,6 +81,12 @@ export class VoiceChatManager {
   private remoteAnalysers = new Map<string, StreamAnalyser>();
   private speakingTimer: ReturnType<typeof setInterval> | null = null;
   private joinEpoch = 0;
+  private pointerUnlockAttached = false;
+  private readonly handlePointerUnlock = (): void => {
+    if (this.state.joined) {
+      this.unlockAudioPlayback();
+    }
+  };
 
   constructor() {
     socketClient.onVoicePeers((peers) => {
@@ -89,6 +98,11 @@ export class VoiceChatManager {
     });
 
     socketClient.onRoomLeave(() => {
+      this.leaveInternal(false);
+      this.updateState({ peers: [], error: null });
+    });
+
+    socketClient.onKicked(() => {
       this.leaveInternal(false);
       this.updateState({ peers: [], error: null });
     });
@@ -118,7 +132,24 @@ export class VoiceChatManager {
     }
   }
 
+  unlockAudioPlayback(): void {
+    this.ensureAudioContext();
+    for (const audio of this.remoteAudioElements.values()) {
+      void audio.play().catch(() => {});
+    }
+  }
+
+  async toggleMic(): Promise<void> {
+    this.unlockAudioPlayback();
+    if (!this.state.joined && !this.state.connecting) {
+      await this.join();
+    } else if (this.state.joined) {
+      this.toggleMute();
+    }
+  }
+
   async join(): Promise<void> {
+    this.unlockAudioPlayback();
     if (!this.state.supported) {
       this.updateState({ error: 'Voice chat is not supported in this browser.' });
       return;
@@ -128,6 +159,7 @@ export class VoiceChatManager {
     }
 
     const epoch = ++this.joinEpoch;
+    this.queuedSignalsWhileConnecting.length = 0;
     this.updateState({ connecting: true, error: null });
 
     let stream: MediaStream;
@@ -143,6 +175,7 @@ export class VoiceChatManager {
       if (epoch !== this.joinEpoch) {
         return;
       }
+      this.queuedSignalsWhileConnecting.length = 0;
       this.updateState({
         connecting: false,
         joined: false,
@@ -153,6 +186,7 @@ export class VoiceChatManager {
 
     if (epoch !== this.joinEpoch) {
       this.stopMediaStream(stream);
+      this.queuedSignalsWhileConnecting.length = 0;
       return;
     }
 
@@ -160,6 +194,8 @@ export class VoiceChatManager {
     for (const track of stream.getAudioTracks()) {
       track.enabled = true;
     }
+
+    this.attachPointerUnlockListener();
 
     this.updateState({
       joined: true,
@@ -173,6 +209,12 @@ export class VoiceChatManager {
 
     socketClient.setVoiceState(true, false);
     this.reconcilePeers(this.state.peers);
+
+    const queuedSignals = this.queuedSignalsWhileConnecting.splice(0);
+    for (const queued of queuedSignals) {
+      if (!this.state.joined) break;
+      await this.handleVoiceSignal(queued);
+    }
   }
 
   leave(): void {
@@ -207,6 +249,7 @@ export class VoiceChatManager {
     this.joinEpoch += 1;
     const wasActive = this.state.joined || this.state.connecting;
 
+    this.detachPointerUnlockListener();
     this.stopSpeakingDetection();
 
     if (this.localStream) {
@@ -214,10 +257,17 @@ export class VoiceChatManager {
       this.localStream = null;
     }
 
+    for (const timer of this.peerRetryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.peerRetryTimers.clear();
+    this.peerRetryCounts.clear();
+
     for (const peerId of Array.from(this.peerConnections.keys())) {
       this.closePeer(peerId);
     }
     this.pendingIceCandidates.clear();
+    this.queuedSignalsWhileConnecting.length = 0;
 
     if (wasActive || this.state.speakingIds.length > 0) {
       this.updateState({
@@ -265,7 +315,16 @@ export class VoiceChatManager {
 
     for (const existingId of Array.from(this.peerConnections.keys())) {
       if (!activeRemoteIds.has(existingId)) {
+        this.clearPeerRetryTimer(existingId);
+        this.peerRetryCounts.delete(existingId);
         this.closePeer(existingId);
+      }
+    }
+
+    for (const existingRetryId of Array.from(this.peerRetryTimers.keys())) {
+      if (!activeRemoteIds.has(existingRetryId)) {
+        this.clearPeerRetryTimer(existingRetryId);
+        this.peerRetryCounts.delete(existingRetryId);
       }
     }
 
@@ -320,7 +379,33 @@ export class VoiceChatManager {
       if (this.peerConnections.get(peerId) !== pc) {
         return;
       }
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      if (pc.connectionState === 'connected') {
+        this.clearPeerRetryTimer(peerId);
+        this.peerRetryCounts.delete(peerId);
+        return;
+      }
+      if (pc.connectionState === 'failed') {
+        const retries = this.peerRetryCounts.get(peerId) ?? 0;
+        this.closePeer(peerId);
+        const stillJoinedPeer = this.state.peers.some(
+          (p) => p.joined && p.playerId === peerId
+        );
+        if (this.state.joined && stillJoinedPeer && retries < 1) {
+          this.peerRetryCounts.set(peerId, retries + 1);
+          this.clearPeerRetryTimer(peerId);
+          const timer = setTimeout(() => {
+            this.peerRetryTimers.delete(peerId);
+            if (!this.state.joined) return;
+            const activePeer = this.state.peers.some(
+              (p) => p.joined && p.playerId === peerId
+            );
+            if (!activePeer || this.peerConnections.has(peerId)) return;
+            this.ensurePeerConnection(peerId);
+            void this.createAndSendOffer(peerId);
+          }, 1000);
+          this.peerRetryTimers.set(peerId, timer);
+        }
+      } else if (pc.connectionState === 'closed') {
         this.closePeer(peerId);
       }
     };
@@ -354,6 +439,10 @@ export class VoiceChatManager {
     fromId: string;
     signal: VoiceSignalPayload;
   }): Promise<void> {
+    if (this.state.connecting) {
+      this.queuedSignalsWhileConnecting.push(payload);
+      return;
+    }
     if (!this.state.joined) {
       return;
     }
@@ -489,6 +578,30 @@ export class VoiceChatManager {
       this.remoteAnalysers.delete(peerId);
       this.disconnectAnalyser(analyser);
     }
+  }
+
+  private clearPeerRetryTimer(peerId: string): void {
+    const timer = this.peerRetryTimers.get(peerId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.peerRetryTimers.delete(peerId);
+    }
+  }
+
+  private attachPointerUnlockListener(): void {
+    if (typeof window === 'undefined' || this.pointerUnlockAttached) {
+      return;
+    }
+    window.addEventListener('pointerdown', this.handlePointerUnlock, { passive: true });
+    this.pointerUnlockAttached = true;
+  }
+
+  private detachPointerUnlockListener(): void {
+    if (typeof window === 'undefined' || !this.pointerUnlockAttached) {
+      return;
+    }
+    window.removeEventListener('pointerdown', this.handlePointerUnlock);
+    this.pointerUnlockAttached = false;
   }
 
   private stopMediaStream(stream: MediaStream): void {

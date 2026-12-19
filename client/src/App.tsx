@@ -97,6 +97,20 @@ export default function App() {
       setError(message);
     });
 
+    const unsubKicked = socketClient.onKicked((reason) => {
+      inputManager.stop();
+      voiceChatManager.leave();
+      clearChatMessages();
+      socketClient.clearSnapshots();
+      setRoom(null);
+      setSnapshot(null);
+      setIsSettingsOpen(false);
+      setIsCustomizingControls(false);
+      setShowVictoryModal(false);
+      setCanSkipVictory(false);
+      setError(reason || 'You were removed from the room.');
+    });
+
     const unsubVoice = voiceChatManager.subscribe(setVoiceState);
 
     const unsubChat = socketClient.onChat((msg) => {
@@ -125,6 +139,7 @@ export default function App() {
       unsubLeave();
       unsubSnap();
       unsubError();
+      unsubKicked();
       unsubVoice();
       unsubChat();
       clearChatMessages();
@@ -136,7 +151,6 @@ export default function App() {
     };
   }, [clearChatMessages]);
 
-  const activeMode = snapshot?.mode ?? room?.mode ?? 'tank';
   const activePhase: RoomPhase =
     !room || room.phase === 'lobby'
       ? (room?.phase ?? 'lobby')
@@ -166,22 +180,19 @@ export default function App() {
       setCanSkipVictory(true);
     }, 750);
 
-    const revealTimer = window.setTimeout(
-      () => {
-        setShowVictoryModal(true);
-      },
-      activeMode === 'tank' ? 2700 : 950
-    );
+    const revealTimer = window.setTimeout(() => {
+      setShowVictoryModal(true);
+    }, 2700);
 
     return () => {
       window.clearTimeout(skipTimer);
       window.clearTimeout(revealTimer);
     };
-  }, [activePhase, activeMode]);
+  }, [activePhase]);
 
   useEffect(() => {
-    inputManager.setMode(activeMode);
-  }, [activeMode]);
+    inputManager.setMode('tank');
+  }, []);
 
   useEffect(() => {
     const phase = room?.phase;
@@ -202,12 +213,6 @@ export default function App() {
       }
     }
   }, [room?.phase]);
-
-  useEffect(() => {
-    if (activeMode === 'soccer') {
-      setIsCustomizingControls(false);
-    }
-  }, [activeMode]);
 
   const handleToggleMute = useCallback(() => {
     soundEngine.unlock();
@@ -259,20 +264,20 @@ export default function App() {
     setCanSkipVictory(false);
   }, [clearChatMessages]);
 
-  const handleJoinVoice = useCallback(() => {
-    void voiceChatManager.join();
+  const handleToggleMic = useCallback(() => {
+    void voiceChatManager.toggleMic();
   }, []);
 
   const handleLeaveVoice = useCallback(() => {
     voiceChatManager.leave();
   }, []);
 
-  const handleToggleVoiceMute = useCallback(() => {
-    voiceChatManager.toggleMute();
-  }, []);
-
   const handleClearVoiceError = useCallback(() => {
     voiceChatManager.clearError();
+  }, []);
+
+  const handleKickPlayer = useCallback((playerId: string) => {
+    socketClient.kickPlayer(playerId);
   }, []);
 
   const handleSendChat = useCallback((text: string) => {
@@ -299,7 +304,6 @@ export default function App() {
   }, []);
 
   if (!room || room.phase === 'lobby') {
-    const previewControlMode = room?.mode === 'race' ? 'race' : 'tank';
     return (
       <div className="relative h-full w-full overflow-hidden bg-[#181715]">
         <LobbyScreen
@@ -310,11 +314,10 @@ export default function App() {
           error={error}
           onClearError={handleClearError}
           onOpenSettings={handleOpenSettings}
+          onOpenCustomizeControls={handleOpenCustomizeControls}
           onLeaveRoom={handleLeaveRoom}
           voiceState={voiceState}
-          onJoinVoice={handleJoinVoice}
-          onLeaveVoice={handleLeaveVoice}
-          onToggleVoiceMute={handleToggleVoiceMute}
+          onToggleMic={handleToggleMic}
           onClearVoiceError={handleClearVoiceError}
         />
 
@@ -326,12 +329,17 @@ export default function App() {
           showTouchControls={showTouchControls}
           onToggleTouchControls={handleToggleTouchControls}
           onOpenCustomizeControls={handleOpenCustomizeControls}
-          showControlsOption={!room || room.mode !== 'soccer'}
+          isHost={Boolean(room && localPlayerId && room.hostId === localPlayerId)}
+          players={room?.players}
+          localPlayerId={localPlayerId}
+          onKickPlayer={handleKickPlayer}
+          voiceJoined={voiceState.joined}
+          onLeaveVoice={handleLeaveVoice}
         />
 
         {isCustomizingControls && (
           <MobileControls
-            mode={previewControlMode}
+            mode="tank"
             previewMode={true}
             isCustomizing={true}
             paused={showLandscapeGate}
@@ -350,15 +358,17 @@ export default function App() {
   }
 
   const localPlayer = room.players.find((p) => p.id === localPlayerId) ?? null;
-  const isTeamColor =
-    activeMode === 'soccer' || (activeMode === 'tank' && room.settings.tankTeamMode);
+  const isTeamColor = Boolean(
+    room.settings.tankTeamMode ||
+      (room.settings.tankFormat && room.settings.tankFormat !== 'ffa')
+  );
   const playerColor = localPlayer
     ? isTeamColor
       ? TEAM_COLORS[localPlayer.team]
       : localPlayer.color
     : undefined;
   const localTankEntity =
-    activeMode === 'tank' && localPlayerId && snapshot
+    localPlayerId && snapshot
       ? snapshot.entities.find(
           (e) =>
             e.kind === 'tank' &&
@@ -367,12 +377,10 @@ export default function App() {
       : undefined;
   const localReloadPct = localTankEntity?.reloadPct ?? 1;
   const isSpectatingTank =
-    activeMode === 'tank' &&
     activePhase === 'playing' &&
     !snapshot?.roundBanner &&
     Boolean(localTankEntity && localTankEntity.hp === 0);
   const canEmote =
-    activeMode === 'tank' &&
     activePhase === 'playing' &&
     Boolean(localTankEntity && (localTankEntity.hp ?? 1) > 0);
 
@@ -392,9 +400,7 @@ export default function App() {
         onOpenSettings={handleOpenSettings}
         onLeaveRoom={handleLeaveRoom}
         voiceState={voiceState}
-        onJoinVoice={handleJoinVoice}
-        onLeaveVoice={handleLeaveVoice}
-        onToggleVoiceMute={handleToggleVoiceMute}
+        onToggleMic={handleToggleMic}
       />
 
       {activePhase !== 'gameover' && (
@@ -407,7 +413,7 @@ export default function App() {
 
       {activePhase !== 'gameover' && !isSpectatingTank && (
         <MobileControls
-          mode={activeMode}
+          mode="tank"
           playerColor={playerColor}
           reloadPct={localReloadPct}
           forceShow={showTouchControls}
@@ -427,7 +433,12 @@ export default function App() {
         showTouchControls={showTouchControls}
         onToggleTouchControls={handleToggleTouchControls}
         onOpenCustomizeControls={handleOpenCustomizeControls}
-        showControlsOption={activeMode !== 'soccer'}
+        isHost={Boolean(localPlayerId && room.hostId === localPlayerId)}
+        players={room.players}
+        localPlayerId={localPlayerId}
+        onKickPlayer={handleKickPlayer}
+        voiceJoined={voiceState.joined}
+        onLeaveVoice={handleLeaveVoice}
       />
 
       {activePhase === 'gameover' && !showVictoryModal && (

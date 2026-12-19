@@ -1,14 +1,7 @@
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
-  distanceToTrackCenterline,
-  RACE_TRACKS,
-  SOCCER_CONFIG,
-  SOCCER_GOAL_HEIGHTS,
   TANK_MAPS,
-  type GameModeId,
-  type RaceTrackId,
-  type SoccerGoalSize,
   type TankMapId,
   type TankMapTheme,
   type TankVisualObstacle,
@@ -38,11 +31,8 @@ export class TextureAtlas {
   public readonly rockPattern: CanvasPattern | null;
   public readonly woodPattern: CanvasPattern | null;
   public readonly grassPattern: CanvasPattern | null;
-  public readonly asphaltPattern: CanvasPattern | null;
 
   private readonly tankFloors = new Map<string, HTMLCanvasElement>();
-  private readonly soccerFloors = new Map<string, HTMLCanvasElement>();
-  private readonly raceFloors = new Map<string, HTMLCanvasElement>();
 
   constructor(ctx: CanvasRenderingContext2D) {
     this.sandPattern = this.buildSandPattern(ctx);
@@ -51,7 +41,6 @@ export class TextureAtlas {
     this.rockPattern = this.buildRockPattern(ctx);
     this.woodPattern = this.buildWoodPattern(ctx);
     this.grassPattern = this.buildGrassPattern(ctx);
-    this.asphaltPattern = this.buildAsphaltPattern(ctx);
   }
 
   private buildSlatePattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
@@ -379,28 +368,6 @@ export class TextureAtlas {
     return ctx.createPattern(c, 'repeat');
   }
 
-  private buildAsphaltPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
-    const c = makeOffscreen(128, 128);
-    if (!c) return null;
-    const pctx = c.getContext('2d');
-    if (!pctx) return null;
-
-    // Authentic APK asphalt ('asphalt_01_diffuse_1024x1024.png') #30302D
-    pctx.fillStyle = '#30302D';
-    pctx.fillRect(0, 0, 128, 128);
-
-    const rng = createSeededRng(55211);
-    for (let i = 0; i < 1100; i++) {
-      const x = rng() * 128;
-      const y = rng() * 128;
-      pctx.fillStyle =
-        rng() > 0.5 ? 'rgba(18, 18, 16, 0.35)' : 'rgba(165, 168, 160, 0.13)';
-      pctx.fillRect(x, y, 1.3, 1.3);
-    }
-
-    return ctx.createPattern(c, 'repeat');
-  }
-
   private paintFeatheredPolygonZones(
     bctx: CanvasRenderingContext2D,
     pattern: CanvasPattern | string,
@@ -535,284 +502,8 @@ export class TextureAtlas {
     return c;
   }
 
-  public getSoccerFloorCanvas(goalSize: SoccerGoalSize = 'big'): HTMLCanvasElement | null {
-    const cached = this.soccerFloors.get(goalSize);
-    if (cached) return cached;
-
-    const c = makeOffscreen(ARENA_WIDTH, ARENA_HEIGHT);
-    if (!c) return null;
-    const bctx = c.getContext('2d');
-    if (!bctx) return null;
-
-    const mx = SOCCER_CONFIG.pitchMarginX;
-    const my = SOCCER_CONFIG.pitchMarginY;
-    const pitchW = ARENA_WIDTH - mx * 2;
-    const pitchH = ARENA_HEIGHT - my * 2;
-
-    // Warm wood-grain stadium border
-    bctx.fillStyle = this.woodPattern ?? '#7C5230';
-    bctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
-
-    // Alternating vertical mowed emerald grass stripes (#2E8B3E and #277A35)
-    const stripes = 12;
-    const stripeW = pitchW / stripes;
-    for (let i = 0; i < stripes; i++) {
-      bctx.fillStyle = i % 2 === 0 ? '#2E8B3E' : '#277A35';
-      bctx.fillRect(mx + i * stripeW, my, stripeW + 0.5, pitchH);
-    }
-
-    // Fine procedural grass-blade noise overlay
-    if (this.grassPattern) {
-      bctx.save();
-      bctx.globalAlpha = 0.28;
-      bctx.fillStyle = this.grassPattern;
-      bctx.fillRect(mx, my, pitchW, pitchH);
-      bctx.restore();
-    }
-
-    // Crisp 4px chalk-white lines
-    bctx.save();
-    bctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-    bctx.lineWidth = 4;
-
-    bctx.strokeRect(mx, my, pitchW, pitchH);
-
-    // Halfway line
-    bctx.beginPath();
-    bctx.moveTo(ARENA_WIDTH / 2, my);
-    bctx.lineTo(ARENA_WIDTH / 2, ARENA_HEIGHT - my);
-    bctx.stroke();
-
-    // Center circle & spot
-    bctx.beginPath();
-    bctx.arc(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, 88, 0, Math.PI * 2);
-    bctx.stroke();
-
-    bctx.fillStyle = '#FFFFFF';
-    bctx.beginPath();
-    bctx.arc(ARENA_WIDTH / 2, ARENA_HEIGHT / 2, 5.5, 0, Math.PI * 2);
-    bctx.fill();
-
-    // Penalty boxes & goal areas
-    const penW = 152;
-    const penH = 340;
-    const penTop = ARENA_HEIGHT / 2 - penH / 2;
-    const goalH = SOCCER_GOAL_HEIGHTS[goalSize] ?? SOCCER_CONFIG.goalHeight;
-    const goalBoxW = 62;
-    const goalBoxH = goalH + 36;
-    const goalBoxTop = ARENA_HEIGHT / 2 - goalBoxH / 2;
-
-    bctx.strokeRect(mx, penTop, penW, penH);
-    bctx.strokeRect(mx, goalBoxTop, goalBoxW, goalBoxH);
-    bctx.strokeRect(ARENA_WIDTH - mx - penW, penTop, penW, penH);
-    bctx.strokeRect(ARENA_WIDTH - mx - goalBoxW, goalBoxTop, goalBoxW, goalBoxH);
-
-    // Penalty arcs
-    bctx.beginPath();
-    bctx.arc(mx + 112, ARENA_HEIGHT / 2, 66, -0.68, 0.68);
-    bctx.stroke();
-    bctx.beginPath();
-    bctx.arc(ARENA_WIDTH - mx - 112, ARENA_HEIGHT / 2, 66, Math.PI - 0.68, Math.PI + 0.68);
-    bctx.stroke();
-
-    // Corner arcs
-    const cornerR = 26;
-    bctx.beginPath();
-    bctx.arc(mx, my, cornerR, 0, Math.PI / 2);
-    bctx.stroke();
-    bctx.beginPath();
-    bctx.arc(ARENA_WIDTH - mx, my, cornerR, Math.PI / 2, Math.PI);
-    bctx.stroke();
-    bctx.beginPath();
-    bctx.arc(ARENA_WIDTH - mx, ARENA_HEIGHT - my, cornerR, Math.PI, Math.PI * 1.5);
-    bctx.stroke();
-    bctx.beginPath();
-    bctx.arc(mx, ARENA_HEIGHT - my, cornerR, Math.PI * 1.5, Math.PI * 2);
-    bctx.stroke();
-
-    bctx.restore();
-
-    this.soccerFloors.set(goalSize, c);
-    return c;
-  }
-
-  public getRaceFloorCanvas(trackId: RaceTrackId): HTMLCanvasElement | null {
-    const cached = this.raceFloors.get(trackId);
-    if (cached) return cached;
-
-    const c = makeOffscreen(ARENA_WIDTH, ARENA_HEIGHT);
-    if (!c) return null;
-    const bctx = c.getContext('2d');
-    if (!bctx) return null;
-
-    const track = RACE_TRACKS[trackId] ?? RACE_TRACKS.speedway;
-    const samples = track.samples;
-    const n = samples.length;
-
-    const traceCenterline = () => {
-      bctx.beginPath();
-      bctx.moveTo(samples[0].x, samples[0].y);
-      for (let i = 1; i < n; i++) {
-        bctx.lineTo(samples[i].x, samples[i].y);
-      }
-      bctx.closePath();
-    };
-
-    // 1. Textured green turf infield & outfield
-    bctx.fillStyle = this.grassPattern ?? '#2A8139';
-    bctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
-
-    // Subtle mowed stripes on turf
-    bctx.fillStyle = 'rgba(20, 80, 30, 0.14)';
-    for (let x = 0; x < ARENA_WIDTH; x += 64) {
-      bctx.fillRect(x, 0, 32, ARENA_HEIGHT);
-    }
-
-    // 2. Red-and-white alternating apex rumble curbs along outer track border
-    bctx.save();
-    bctx.lineJoin = 'round';
-    bctx.lineCap = 'round';
-    traceCenterline();
-    bctx.strokeStyle = '#F8FAFC';
-    bctx.lineWidth = track.roadHalfWidth * 2 + 16;
-    bctx.stroke();
-
-    traceCenterline();
-    bctx.strokeStyle = '#DC2626';
-    bctx.lineWidth = track.roadHalfWidth * 2 + 16;
-    bctx.setLineDash([22, 22]);
-    bctx.stroke();
-    bctx.restore();
-
-    // 3. Dark weathered charcoal asphalt (#2D3138) with gravel grain
-    bctx.save();
-    bctx.lineJoin = 'round';
-    bctx.lineCap = 'round';
-    traceCenterline();
-    bctx.strokeStyle = this.asphaltPattern ?? '#2D3138';
-    bctx.lineWidth = track.roadHalfWidth * 2;
-    bctx.stroke();
-
-    // Crisp road shoulder lines
-    traceCenterline();
-    bctx.strokeStyle = 'rgba(241, 245, 249, 0.65)';
-    bctx.lineWidth = track.roadHalfWidth * 2 - 4;
-    bctx.stroke();
-
-    traceCenterline();
-    bctx.strokeStyle = this.asphaltPattern ?? '#2D3138';
-    bctx.lineWidth = track.roadHalfWidth * 2 - 9;
-    bctx.stroke();
-
-    // White dashed racing line down center
-    traceCenterline();
-    bctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-    bctx.lineWidth = 2.5;
-    bctx.setLineDash([20, 22]);
-    bctx.stroke();
-    bctx.restore();
-
-    // 4. Checkered black-and-white start/finish strip + 4 starting grid arrows at samples[0]
-    const s0 = samples[0];
-    bctx.save();
-    bctx.translate(s0.x, s0.y);
-    bctx.rotate(Math.atan2(s0.ty, s0.tx));
-
-    const stripH = track.roadHalfWidth * 2 - 6;
-    const cell = 12;
-    const rows = Math.ceil(stripH / cell);
-    bctx.save();
-    bctx.beginPath();
-    bctx.rect(-cell, -stripH / 2, cell * 2, stripH);
-    bctx.clip();
-    for (let r = 0; r < rows; r++) {
-      for (let col = 0; col < 2; col++) {
-        bctx.fillStyle = (r + col) % 2 === 0 ? '#F8FAFC' : '#111827';
-        bctx.fillRect(-cell + col * cell, -stripH / 2 + r * cell, cell, cell);
-      }
-    }
-    bctx.restore();
-
-    // White start arrows behind finish line
-    const arrowOffsets = [-38, -13, 13, 38];
-    bctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-    for (const ay of arrowOffsets) {
-      bctx.beginPath();
-      bctx.moveTo(-22, ay);
-      bctx.lineTo(-34, ay - 6);
-      bctx.lineTo(-34, ay - 2.2);
-      bctx.lineTo(-46, ay - 2.2);
-      bctx.lineTo(-46, ay + 2.2);
-      bctx.lineTo(-34, ay + 2.2);
-      bctx.lineTo(-34, ay + 6);
-      bctx.closePath();
-      bctx.fill();
-    }
-    bctx.restore();
-
-    // 5. Segmented guard rails around inner & outer barrier offsets
-    // Skip any offset segment that folds inward across tight hairpins onto the asphalt road.
-    const minRailClearance = track.roadHalfWidth + 10;
-    for (const side of [-1, 1] as const) {
-      for (let i = 0; i < n; i++) {
-        const a = samples[i];
-        const b = samples[(i + 1) % n];
-        const ax = a.x + a.nx * side * track.barrierOffset;
-        const ay = a.y + a.ny * side * track.barrierOffset;
-        const bx = b.x + b.nx * side * track.barrierOffset;
-        const by = b.y + b.ny * side * track.barrierOffset;
-
-        const segDx = bx - ax;
-        const segDy = by - ay;
-        const segLen = Math.hypot(segDx, segDy);
-        if (segLen < 2) continue;
-
-        const mx = (ax + bx) * 0.5;
-        const my = (ay + by) * 0.5;
-        if (
-          distanceToTrackCenterline(track, ax, ay) < minRailClearance ||
-          distanceToTrackCenterline(track, bx, by) < minRailClearance ||
-          distanceToTrackCenterline(track, mx, my) < minRailClearance ||
-          distanceToTrackCenterline(track, ax * 0.75 + bx * 0.25, ay * 0.75 + by * 0.25) <
-            minRailClearance ||
-          distanceToTrackCenterline(track, ax * 0.25 + bx * 0.75, ay * 0.25 + by * 0.75) <
-            minRailClearance
-        ) {
-          continue;
-        }
-
-        const ang = Math.atan2(segDy, segDx);
-        const pillW = Math.max(8, segLen * 0.72);
-        const pillH = 7;
-
-        bctx.save();
-        bctx.translate(mx, my);
-        bctx.rotate(ang);
-
-        bctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
-        bctx.beginPath();
-        bctx.roundRect(-pillW / 2 + 2, -pillH / 2 + 3, pillW, pillH, 3);
-        bctx.fill();
-
-        bctx.fillStyle = i % 2 === 0 ? '#F8FAFC' : '#DC2626';
-        bctx.strokeStyle = '#1E293B';
-        bctx.lineWidth = 1.2;
-        bctx.beginPath();
-        bctx.roundRect(-pillW / 2, -pillH / 2, pillW, pillH, 3);
-        bctx.fill();
-        bctx.stroke();
-
-        bctx.restore();
-      }
-    }
-
-    this.raceFloors.set(trackId, c);
-    return c;
-  }
-
   public drawBackdropBleed(
     ctx: CanvasRenderingContext2D,
-    mode: GameModeId,
     canvasW: number,
     canvasH: number,
     tankTheme?: TankMapTheme
@@ -841,25 +532,11 @@ export class TextureAtlas {
     const h = maxY - minY;
 
     ctx.save();
-    if (mode === 'tank') {
-      ctx.fillStyle =
-        tankTheme === 'slate'
-          ? (this.concretePattern ?? '#6B7280')
-          : (this.rockPattern ?? '#6E675E');
-      ctx.fillRect(minX, minY, w, h);
-    } else if (mode === 'soccer') {
-      ctx.fillStyle = this.woodPattern ?? '#7C5230';
-      ctx.fillRect(minX, minY, w, h);
-    } else {
-      ctx.fillStyle = this.grassPattern ?? '#2A8139';
-      ctx.fillRect(minX, minY, w, h);
-
-      ctx.fillStyle = 'rgba(20, 80, 30, 0.14)';
-      const startStripeX = Math.floor(minX / 64) * 64;
-      for (let x = startStripeX; x <= maxX; x += 64) {
-        ctx.fillRect(x, minY, 32, h);
-      }
-    }
+    ctx.fillStyle =
+      tankTheme === 'slate'
+        ? (this.concretePattern ?? '#6B7280')
+        : (this.rockPattern ?? '#6E675E');
+    ctx.fillRect(minX, minY, w, h);
     ctx.restore();
   }
 }

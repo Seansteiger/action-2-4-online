@@ -2,6 +2,8 @@ import type { TankEmoteId } from '@action24/shared';
 import { VALID_TANK_EMOTES } from './emoteMeta';
 
 export type ControlButtonStyle = 'classic' | 'glass' | 'contrast' | 'minimal';
+export type ControlScheme = 'split' | 'stick' | 'dpad';
+export type StickSteeringMode = 'directional' | 'arcade';
 
 export interface ControlPosition {
   xPct: number;
@@ -9,17 +11,45 @@ export interface ControlPosition {
 }
 
 export type QuickEmoteGroupId = `emote_${TankEmoteId}`;
-export type ControlGroupId = 'rotate' | 'drive' | 'shoot' | 'emote' | QuickEmoteGroupId;
+export type ControlGroupId =
+  | 'rotate'
+  | 'drive'
+  | 'stick'
+  | 'dpad'
+  | 'shoot'
+  | 'quickTurn'
+  | 'reverse'
+  | 'autoFire'
+  | 'emote'
+  | QuickEmoteGroupId;
 
 export interface MobileControlLayout {
+  scheme: ControlScheme;
+  stickSteering: StickSteeringMode;
+  floatingStick: boolean;
+  stickDeadzone: number;
+  haptics: boolean;
   rotatePos: ControlPosition;
   drivePos: ControlPosition;
+  stickPos: ControlPosition;
+  dpadPos: ControlPosition;
   shootPos: ControlPosition;
+  quickTurnPos: ControlPosition;
+  reversePos: ControlPosition;
+  autoFirePos: ControlPosition;
   emotePos: ControlPosition;
   rotateScale: number;
   driveScale: number;
+  stickScale: number;
+  dpadScale: number;
   shootScale: number;
+  quickTurnScale: number;
+  reverseScale: number;
+  autoFireScale: number;
   emoteScale: number;
+  showQuickTurnButton: boolean;
+  showReverseButton: boolean;
+  showAutoFireButton: boolean;
   showEmoteMenuButton: boolean;
   quickEmotes: TankEmoteId[];
   quickEmotePositions: Record<TankEmoteId, ControlPosition>;
@@ -40,6 +70,8 @@ export const CONTROL_SCALE_MIN = 0.7;
 export const CONTROL_SCALE_MAX = 1.5;
 export const CONTROL_OPACITY_MIN = 0.35;
 export const CONTROL_OPACITY_MAX = 1.0;
+export const CONTROL_DEADZONE_MIN = 0.05;
+export const CONTROL_DEADZONE_MAX = 0.30;
 
 export const VALID_CONTROL_STYLES: readonly ControlButtonStyle[] = [
   'classic',
@@ -47,6 +79,10 @@ export const VALID_CONTROL_STYLES: readonly ControlButtonStyle[] = [
   'contrast',
   'minimal',
 ];
+
+export const VALID_CONTROL_SCHEMES: readonly ControlScheme[] = ['split', 'stick', 'dpad'];
+
+export const VALID_STICK_STEERING_MODES: readonly StickSteeringMode[] = ['directional', 'arcade'];
 
 export const CONTROL_STYLE_LABELS: Record<ControlButtonStyle, string> = {
   classic: 'Classic',
@@ -57,14 +93,32 @@ export const CONTROL_STYLE_LABELS: Record<ControlButtonStyle, string> = {
 
 /** Default split-hand layout: Rotate Left/Right on Left, Forward/Reverse + Shoot on Right. */
 export const DEFAULT_CONTROL_LAYOUT: MobileControlLayout = {
+  scheme: 'split',
+  stickSteering: 'directional',
+  floatingStick: false,
+  stickDeadzone: 0.12,
+  haptics: true,
   rotatePos: { xPct: 16, yPct: 76 },
   drivePos: { xPct: 72, yPct: 77 },
+  stickPos: { xPct: 16, yPct: 74 },
+  dpadPos: { xPct: 16, yPct: 74 },
   shootPos: { xPct: 89, yPct: 74 },
+  quickTurnPos: { xPct: 72, yPct: 54 },
+  reversePos: { xPct: 72, yPct: 78 },
+  autoFirePos: { xPct: 86, yPct: 54 },
   emotePos: { xPct: 92, yPct: 24 },
   rotateScale: 1.0,
   driveScale: 1.0,
+  stickScale: 1.0,
+  dpadScale: 1.0,
   shootScale: 1.0,
+  quickTurnScale: 0.95,
+  reverseScale: 0.95,
+  autoFireScale: 0.95,
   emoteScale: 1.0,
+  showQuickTurnButton: false,
+  showReverseButton: false,
+  showAutoFireButton: false,
   showEmoteMenuButton: true,
   quickEmotes: [],
   quickEmotePositions: {
@@ -85,14 +139,32 @@ export const DEFAULT_CONTROL_LAYOUT: MobileControlLayout = {
 
 /** Mirrored split-hand layout for left-handed players: Drive + Shoot on Left, Rotate on Right. */
 export const MIRROR_CONTROL_LAYOUT: MobileControlLayout = {
+  scheme: 'split',
+  stickSteering: 'directional',
+  floatingStick: false,
+  stickDeadzone: 0.12,
+  haptics: true,
   rotatePos: { xPct: 84, yPct: 76 },
   drivePos: { xPct: 28, yPct: 77 },
+  stickPos: { xPct: 84, yPct: 74 },
+  dpadPos: { xPct: 84, yPct: 74 },
   shootPos: { xPct: 11, yPct: 74 },
+  quickTurnPos: { xPct: 28, yPct: 54 },
+  reversePos: { xPct: 28, yPct: 78 },
+  autoFirePos: { xPct: 14, yPct: 54 },
   emotePos: { xPct: 8, yPct: 24 },
   rotateScale: 1.0,
   driveScale: 1.0,
+  stickScale: 1.0,
+  dpadScale: 1.0,
   shootScale: 1.0,
+  quickTurnScale: 0.95,
+  reverseScale: 0.95,
+  autoFireScale: 0.95,
   emoteScale: 1.0,
+  showQuickTurnButton: false,
+  showReverseButton: false,
+  showAutoFireButton: false,
   showEmoteMenuButton: true,
   quickEmotes: [],
   quickEmotePositions: {
@@ -110,6 +182,17 @@ export const MIRROR_CONTROL_LAYOUT: MobileControlLayout = {
   opacity: 0.88,
   style: 'classic',
 };
+
+export function triggerControlHaptic(enabled: boolean, ms = 12): void {
+  if (!enabled || typeof navigator === 'undefined') {
+    return;
+  }
+  try {
+    navigator.vibrate?.(ms);
+  } catch {
+    // Ignore vibration permission or unsupported device errors
+  }
+}
 
 export function clampControlNumber(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -151,7 +234,12 @@ export function mirrorControlLayout(layout: MobileControlLayout): MobileControlL
     ...cloneControlLayout(layout),
     rotatePos: mirrorPosition(layout.rotatePos),
     drivePos: mirrorPosition(layout.drivePos),
+    stickPos: mirrorPosition(layout.stickPos),
+    dpadPos: mirrorPosition(layout.dpadPos),
     shootPos: mirrorPosition(layout.shootPos),
+    quickTurnPos: mirrorPosition(layout.quickTurnPos),
+    reversePos: mirrorPosition(layout.reversePos),
+    autoFirePos: mirrorPosition(layout.autoFirePos),
     emotePos: mirrorPosition(layout.emotePos),
     quickEmotePositions: mirroredQuickPositions,
   };
@@ -159,14 +247,32 @@ export function mirrorControlLayout(layout: MobileControlLayout): MobileControlL
 
 export function cloneControlLayout(layout: MobileControlLayout): MobileControlLayout {
   return {
+    scheme: layout.scheme,
+    stickSteering: layout.stickSteering,
+    floatingStick: layout.floatingStick,
+    stickDeadzone: layout.stickDeadzone,
+    haptics: layout.haptics,
     rotatePos: { ...layout.rotatePos },
     drivePos: { ...layout.drivePos },
+    stickPos: { ...layout.stickPos },
+    dpadPos: { ...layout.dpadPos },
     shootPos: { ...layout.shootPos },
+    quickTurnPos: { ...layout.quickTurnPos },
+    reversePos: { ...layout.reversePos },
+    autoFirePos: { ...layout.autoFirePos },
     emotePos: { ...layout.emotePos },
     rotateScale: layout.rotateScale,
     driveScale: layout.driveScale,
+    stickScale: layout.stickScale,
+    dpadScale: layout.dpadScale,
     shootScale: layout.shootScale,
+    quickTurnScale: layout.quickTurnScale,
+    reverseScale: layout.reverseScale,
+    autoFireScale: layout.autoFireScale,
     emoteScale: layout.emoteScale,
+    showQuickTurnButton: layout.showQuickTurnButton,
+    showReverseButton: layout.showReverseButton,
+    showAutoFireButton: layout.showAutoFireButton,
     showEmoteMenuButton: layout.showEmoteMenuButton,
     quickEmotes: [...layout.quickEmotes],
     quickEmotePositions: {
@@ -181,10 +287,20 @@ export function cloneControlLayout(layout: MobileControlLayout): MobileControlLa
   };
 }
 
-function sanitizeControlLayout(raw: Partial<MobileControlLayout>): MobileControlLayout {
+export function sanitizeControlLayout(raw: Partial<MobileControlLayout>): MobileControlLayout {
   const style = VALID_CONTROL_STYLES.includes(raw.style as ControlButtonStyle)
     ? (raw.style as ControlButtonStyle)
     : DEFAULT_CONTROL_LAYOUT.style;
+
+  const scheme = VALID_CONTROL_SCHEMES.includes(raw.scheme as ControlScheme)
+    ? (raw.scheme as ControlScheme)
+    : DEFAULT_CONTROL_LAYOUT.scheme;
+
+  const stickSteering = VALID_STICK_STEERING_MODES.includes(
+    raw.stickSteering as StickSteeringMode
+  )
+    ? (raw.stickSteering as StickSteeringMode)
+    : DEFAULT_CONTROL_LAYOUT.stickSteering;
 
   const quickEmotes: TankEmoteId[] = [];
   if (Array.isArray(raw.quickEmotes)) {
@@ -214,9 +330,28 @@ function sanitizeControlLayout(raw: Partial<MobileControlLayout>): MobileControl
   }
 
   return {
+    scheme,
+    stickSteering,
+    floatingStick:
+      typeof raw.floatingStick === 'boolean'
+        ? raw.floatingStick
+        : DEFAULT_CONTROL_LAYOUT.floatingStick,
+    stickDeadzone: clampControlNumber(
+      typeof raw.stickDeadzone === 'number'
+        ? raw.stickDeadzone
+        : DEFAULT_CONTROL_LAYOUT.stickDeadzone,
+      CONTROL_DEADZONE_MIN,
+      CONTROL_DEADZONE_MAX
+    ),
+    haptics: typeof raw.haptics === 'boolean' ? raw.haptics : DEFAULT_CONTROL_LAYOUT.haptics,
     rotatePos: clampControlPosition(raw.rotatePos, DEFAULT_CONTROL_LAYOUT.rotatePos),
     drivePos: clampControlPosition(raw.drivePos, DEFAULT_CONTROL_LAYOUT.drivePos),
+    stickPos: clampControlPosition(raw.stickPos, DEFAULT_CONTROL_LAYOUT.stickPos),
+    dpadPos: clampControlPosition(raw.dpadPos, DEFAULT_CONTROL_LAYOUT.dpadPos),
     shootPos: clampControlPosition(raw.shootPos, DEFAULT_CONTROL_LAYOUT.shootPos),
+    quickTurnPos: clampControlPosition(raw.quickTurnPos, DEFAULT_CONTROL_LAYOUT.quickTurnPos),
+    reversePos: clampControlPosition(raw.reversePos, DEFAULT_CONTROL_LAYOUT.reversePos),
+    autoFirePos: clampControlPosition(raw.autoFirePos, DEFAULT_CONTROL_LAYOUT.autoFirePos),
     emotePos: clampControlPosition(raw.emotePos, DEFAULT_CONTROL_LAYOUT.emotePos),
     rotateScale: clampControlNumber(
       typeof raw.rotateScale === 'number' ? raw.rotateScale : DEFAULT_CONTROL_LAYOUT.rotateScale,
@@ -228,8 +363,37 @@ function sanitizeControlLayout(raw: Partial<MobileControlLayout>): MobileControl
       CONTROL_SCALE_MIN,
       CONTROL_SCALE_MAX
     ),
+    stickScale: clampControlNumber(
+      typeof raw.stickScale === 'number' ? raw.stickScale : DEFAULT_CONTROL_LAYOUT.stickScale,
+      CONTROL_SCALE_MIN,
+      CONTROL_SCALE_MAX
+    ),
+    dpadScale: clampControlNumber(
+      typeof raw.dpadScale === 'number' ? raw.dpadScale : DEFAULT_CONTROL_LAYOUT.dpadScale,
+      CONTROL_SCALE_MIN,
+      CONTROL_SCALE_MAX
+    ),
     shootScale: clampControlNumber(
       typeof raw.shootScale === 'number' ? raw.shootScale : DEFAULT_CONTROL_LAYOUT.shootScale,
+      CONTROL_SCALE_MIN,
+      CONTROL_SCALE_MAX
+    ),
+    quickTurnScale: clampControlNumber(
+      typeof raw.quickTurnScale === 'number'
+        ? raw.quickTurnScale
+        : DEFAULT_CONTROL_LAYOUT.quickTurnScale,
+      CONTROL_SCALE_MIN,
+      CONTROL_SCALE_MAX
+    ),
+    reverseScale: clampControlNumber(
+      typeof raw.reverseScale === 'number' ? raw.reverseScale : DEFAULT_CONTROL_LAYOUT.reverseScale,
+      CONTROL_SCALE_MIN,
+      CONTROL_SCALE_MAX
+    ),
+    autoFireScale: clampControlNumber(
+      typeof raw.autoFireScale === 'number'
+        ? raw.autoFireScale
+        : DEFAULT_CONTROL_LAYOUT.autoFireScale,
       CONTROL_SCALE_MIN,
       CONTROL_SCALE_MAX
     ),
@@ -238,6 +402,18 @@ function sanitizeControlLayout(raw: Partial<MobileControlLayout>): MobileControl
       CONTROL_SCALE_MIN,
       CONTROL_SCALE_MAX
     ),
+    showQuickTurnButton:
+      typeof raw.showQuickTurnButton === 'boolean'
+        ? raw.showQuickTurnButton
+        : DEFAULT_CONTROL_LAYOUT.showQuickTurnButton,
+    showReverseButton:
+      typeof raw.showReverseButton === 'boolean'
+        ? raw.showReverseButton
+        : DEFAULT_CONTROL_LAYOUT.showReverseButton,
+    showAutoFireButton:
+      typeof raw.showAutoFireButton === 'boolean'
+        ? raw.showAutoFireButton
+        : DEFAULT_CONTROL_LAYOUT.showAutoFireButton,
     showEmoteMenuButton:
       typeof raw.showEmoteMenuButton === 'boolean'
         ? raw.showEmoteMenuButton

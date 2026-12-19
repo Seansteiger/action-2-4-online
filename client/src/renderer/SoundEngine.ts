@@ -23,7 +23,6 @@ export class SoundEngine {
   private humFilter: BiquadFilterNode | null = null;
   private humOscPrimary: OscillatorNode | null = null;
   private humOscSub: OscillatorNode | null = null;
-  private humMode: GameModeId | null = null;
 
   private loadMutedPreference(): boolean {
     if (typeof window === 'undefined') return false;
@@ -74,25 +73,8 @@ export class SoundEngine {
     }
   }
 
-  public playWhistle(): void {
-    if (this.muted) return;
-    const ctx = this.ensureContext();
-    if (!ctx || !this.compressor) return;
-
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
-    }
-
-    const nowMs = performance.now();
-    const prevMs = this.lastPlayedAt.get('whistle') ?? -Infinity;
-    if (nowMs - prevMs < 220) return;
-    this.lastPlayedAt.set('whistle', nowMs);
-
-    this.playWhistleNodes(ctx, this.compressor, ctx.currentTime);
-  }
-
   public updateEngineHum(mode: GameModeId, active: boolean, speedNorm: number): void {
-    if (!active || this.muted || (mode !== 'tank' && mode !== 'race')) {
+    if (!active || this.muted || mode !== 'tank') {
       this.silenceEngineHum();
       return;
     }
@@ -118,7 +100,7 @@ export class SoundEngine {
 
       filter.type = 'lowpass';
       filter.frequency.setValueAtTime(180, t);
-      filter.Q.setValueAtTime(1.5, t);
+      filter.Q.setValueAtTime(1.4, t);
 
       gain.gain.setValueAtTime(0, t);
 
@@ -136,68 +118,20 @@ export class SoundEngine {
       this.humOscSub = oscSub;
       this.humFilter = filter;
       this.humGain = gain;
-      this.humMode = null;
-    }
-
-    if (this.humMode !== mode) {
-      this.humFilter.Q.setTargetAtTime(mode === 'tank' ? 1.4 : 2.2, t, 0.05);
-      this.humMode = mode;
     }
 
     const s = Math.max(0, Math.min(1, Number.isFinite(speedNorm) ? speedNorm : 0));
-    if (mode === 'tank') {
-      const primaryFreq = 44 + s * 28;
-      this.humOscPrimary.frequency.setTargetAtTime(primaryFreq, t, 0.05);
-      this.humOscSub.frequency.setTargetAtTime(primaryFreq * 0.5, t, 0.05);
-      this.humFilter.frequency.setTargetAtTime(155 + s * 170, t, 0.05);
-      this.humGain.gain.setTargetAtTime(0.022 + s * 0.024, t, 0.06);
-    } else {
-      const primaryFreq = 68 + s * 98;
-      this.humOscPrimary.frequency.setTargetAtTime(primaryFreq, t, 0.04);
-      this.humOscSub.frequency.setTargetAtTime(primaryFreq * 1.5, t, 0.04);
-      this.humFilter.frequency.setTargetAtTime(260 + s * 520, t, 0.05);
-      this.humGain.gain.setTargetAtTime(0.018 + s * 0.026, t, 0.05);
-    }
+    const primaryFreq = 44 + s * 28;
+    this.humOscPrimary.frequency.setTargetAtTime(primaryFreq, t, 0.05);
+    this.humOscSub.frequency.setTargetAtTime(primaryFreq * 0.5, t, 0.05);
+    this.humFilter.frequency.setTargetAtTime(155 + s * 170, t, 0.05);
+    this.humGain.gain.setTargetAtTime(0.022 + s * 0.024, t, 0.06);
   }
 
   private silenceEngineHum(): void {
     if (this.humGain && this.ctx) {
       this.humGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.035);
     }
-  }
-
-  public playSkidPulse(): void {
-    if (this.muted) return;
-    const ctx = this.ensureContext();
-    if (!ctx || !this.compressor) return;
-
-    const nowMs = performance.now();
-    const prevMs = this.lastPlayedAt.get('skid') ?? -Infinity;
-    if (nowMs - prevMs < 110) return;
-    this.lastPlayedAt.set('skid', nowMs);
-
-    const noise = this.getWhiteNoiseBuffer(ctx);
-    if (!noise) return;
-
-    const t = ctx.currentTime;
-    const src = ctx.createBufferSource();
-    src.buffer = noise;
-
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1350 * this.randPitch(), t);
-    bp.Q.setValueAtTime(8, t);
-
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(0.06, t + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
-
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(this.compressor);
-    src.start(t, Math.random() * 0.5, 0.12);
-    src.stop(t + 0.12);
   }
 
   public playEvent(
@@ -238,18 +172,6 @@ export class SoundEngine {
         break;
       case 'explosion':
         this.playExplosion(ctx, this.compressor, t);
-        break;
-      case 'kick':
-        this.playKick(ctx, this.compressor, t);
-        break;
-      case 'goal':
-        this.playGoal(ctx, this.compressor, t);
-        break;
-      case 'boost':
-        this.playBoost(ctx, this.compressor, t);
-        break;
-      case 'lap':
-        this.playBellChime(ctx, this.compressor, t, [587.33, 880, 1174.66], 0.08);
         break;
       case 'countdown':
         this.playBellChime(ctx, this.compressor, t, [523.25], 0.0);
@@ -506,143 +428,7 @@ export class SoundEngine {
     }
   }
 
-  /** 5. Soccer Strike: soft leather thud — triangle (190->55Hz, 80ms) + lowpass noise (400Hz, 45ms) */
-  private playKick(ctx: AudioContext, dest: AudioNode, t: number): void {
-    const pitch = this.randPitch();
-
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(190 * pitch, t);
-    osc.frequency.exponentialRampToValueAtTime(55, t + 0.08);
-
-    g.gain.setValueAtTime(0.001, t);
-    g.gain.linearRampToValueAtTime(0.32, t + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
-
-    osc.connect(g);
-    g.connect(dest);
-    osc.start(t);
-    osc.stop(t + 0.09);
-
-    const white = this.getWhiteNoiseBuffer(ctx);
-    if (white) {
-      const src = ctx.createBufferSource();
-      src.buffer = white;
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(400, t);
-      const ng = ctx.createGain();
-      ng.gain.setValueAtTime(0.001, t);
-      ng.gain.linearRampToValueAtTime(0.22, t + 0.003);
-      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
-      src.connect(lp);
-      lp.connect(ng);
-      ng.connect(dest);
-      src.start(t, Math.random() * 0.3, 0.05);
-      src.stop(t + 0.05);
-    }
-  }
-
-  /** 6. Stadium Goal: referee whistle + warm brassy major triad fanfare (sawtooth->1200Hz LP) + crowd cheer */
-  private playGoal(ctx: AudioContext, dest: AudioNode, t: number): void {
-    this.playWhistleNodes(ctx, dest, t);
-
-    const notes = [261.63, 329.63, 392.0, 523.25];
-    notes.forEach((freq, idx) => {
-      const start = t + idx * 0.055;
-      const osc = ctx.createOscillator();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq, start);
-
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(1200, start);
-
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, start);
-      g.gain.linearRampToValueAtTime(0.11, start + 0.025);
-      g.gain.exponentialRampToValueAtTime(0.001, start + 0.45);
-
-      osc.connect(lp);
-      lp.connect(g);
-      g.connect(dest);
-      osc.start(start);
-      osc.stop(start + 0.47);
-    });
-
-    const pink = this.getPinkNoiseBuffer(ctx);
-    if (pink) {
-      const src = ctx.createBufferSource();
-      src.buffer = pink;
-
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(850, t);
-      bp.Q.setValueAtTime(0.9, t);
-
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.22, t + 0.18);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.72);
-
-      src.connect(bp);
-      bp.connect(g);
-      g.connect(dest);
-      src.start(t, 0, 0.74);
-      src.stop(t + 0.74);
-    }
-  }
-
-  /** 7. Car Nitro Boost: swept bandpass noise whoosh (300->1800->600Hz) + rising sawtooth turbine hum */
-  private playBoost(ctx: AudioContext, dest: AudioNode, t: number): void {
-    const pitch = this.randPitch();
-    const white = this.getWhiteNoiseBuffer(ctx);
-    if (white) {
-      const src = ctx.createBufferSource();
-      src.buffer = white;
-
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(300, t);
-      bp.frequency.exponentialRampToValueAtTime(1800, t + 0.12);
-      bp.frequency.exponentialRampToValueAtTime(600, t + 0.34);
-      bp.Q.setValueAtTime(2.0, t);
-
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.22, t + 0.04);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
-
-      src.connect(bp);
-      bp.connect(g);
-      g.connect(dest);
-      src.start(t, Math.random() * 0.3, 0.36);
-      src.stop(t + 0.36);
-    }
-
-    const turbine = ctx.createOscillator();
-    turbine.type = 'sawtooth';
-    turbine.frequency.setValueAtTime(110 * pitch, t);
-    turbine.frequency.exponentialRampToValueAtTime(320 * pitch, t + 0.28);
-
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(1100, t);
-
-    const tg = ctx.createGain();
-    tg.gain.setValueAtTime(0.001, t);
-    tg.gain.linearRampToValueAtTime(0.09, t + 0.04);
-    tg.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
-
-    turbine.connect(lp);
-    lp.connect(tg);
-    tg.connect(dest);
-    turbine.start(t);
-    turbine.stop(t + 0.33);
-  }
-
-  /** 9. Warm Bell Chimes (sine + 2nd harmonic with gentle attack/release) */
+  /** Warm Bell Chimes (sine + 2nd harmonic with gentle attack/release) */
   private playBellChime(
     ctx: AudioContext,
     dest: AudioNode,
@@ -669,63 +455,6 @@ export class SoundEngine {
         osc.stop(start + 0.29);
       }
     });
-  }
-
-  /** Dual-oscillator referee pea-whistle with LFO trill and light air breath */
-  private playWhistleNodes(ctx: AudioContext, dest: AudioNode, t: number): void {
-    const pitch = 0.97 + Math.random() * 0.06;
-    const dur = 0.30;
-
-    const lfo = ctx.createOscillator();
-    const lfoGain = ctx.createGain();
-    lfo.type = 'sine';
-    lfo.frequency.setValueAtTime(38, t);
-    lfoGain.gain.setValueAtTime(82, t);
-    lfo.connect(lfoGain);
-
-    const oscA = ctx.createOscillator();
-    const oscB = ctx.createOscillator();
-    oscA.type = 'triangle';
-    oscB.type = 'sine';
-    oscA.frequency.setValueAtTime(2680 * pitch, t);
-    oscB.frequency.setValueAtTime(2815 * pitch, t);
-    lfoGain.connect(oscA.frequency);
-    lfoGain.connect(oscB.frequency);
-
-    const whistleGain = ctx.createGain();
-    whistleGain.gain.setValueAtTime(0.0001, t);
-    whistleGain.gain.linearRampToValueAtTime(0.095, t + 0.014);
-    whistleGain.gain.setValueAtTime(0.088, t + dur * 0.65);
-    whistleGain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-
-    oscA.connect(whistleGain);
-    oscB.connect(whistleGain);
-    whistleGain.connect(dest);
-
-    lfo.start(t);
-    oscA.start(t);
-    oscB.start(t);
-    lfo.stop(t + dur + 0.02);
-    oscA.stop(t + dur + 0.02);
-    oscB.stop(t + dur + 0.02);
-
-    const white = this.getWhiteNoiseBuffer(ctx);
-    if (white) {
-      const breath = ctx.createBufferSource();
-      breath.buffer = white;
-      const hp = ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.setValueAtTime(2400, t);
-      const bg = ctx.createGain();
-      bg.gain.setValueAtTime(0.0001, t);
-      bg.gain.linearRampToValueAtTime(0.03, t + 0.012);
-      bg.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      breath.connect(hp);
-      hp.connect(bg);
-      bg.connect(dest);
-      breath.start(t, Math.random() * 0.3, dur + 0.02);
-      breath.stop(t + dur + 0.02);
-    }
   }
 
   private playWin(ctx: AudioContext, dest: AudioNode, t: number): void {

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import type { PlayerInfo } from '@action24/shared';
 import { isFullscreenSupported, toggleFullscreen, useIsFullscreen } from '../utils/displayMode';
 
 export interface SettingsModalProps {
@@ -10,6 +11,12 @@ export interface SettingsModalProps {
   onToggleTouchControls: () => void;
   onOpenCustomizeControls: () => void;
   showControlsOption?: boolean;
+  isHost?: boolean;
+  players?: ReadonlyArray<PlayerInfo>;
+  localPlayerId?: string | null;
+  onKickPlayer?: (playerId: string) => void;
+  voiceJoined?: boolean;
+  onLeaveVoice?: () => void;
 }
 
 export function SettingsModal({
@@ -21,6 +28,12 @@ export function SettingsModal({
   onToggleTouchControls,
   onOpenCustomizeControls,
   showControlsOption = true,
+  isHost = false,
+  players,
+  localPlayerId,
+  onKickPlayer,
+  voiceJoined = false,
+  onLeaveVoice,
 }: SettingsModalProps): JSX.Element | null {
   const fullscreenActive = useIsFullscreen();
   const canFullscreen = isFullscreenSupported();
@@ -41,6 +54,10 @@ export function SettingsModal({
   if (!open) {
     return null;
   }
+
+  const otherPlayers = players
+    ? players.filter((p) => p.id !== localPlayerId)
+    : [];
 
   return (
     <div
@@ -151,8 +168,38 @@ export function SettingsModal({
             </div>
           )}
 
+          {voiceJoined && onLeaveVoice && (
+            <div className="flex items-center justify-between gap-3 py-4">
+              <div className="flex items-center gap-2.5 text-sm font-semibold text-[#F5F5F4]">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className="h-4 w-4 text-emerald-400"
+                >
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                  <line x1="12" x2="12" y1="19" y2="22" />
+                </svg>
+                <span>Voice Chat</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={onLeaveVoice}
+                className="rounded-[12px] border border-[#3A3631] bg-[#2C2925] px-3.5 py-1.5 text-xs font-bold text-[#F5F5F4] transition-[transform,background-color,border-color,color] duration-150 hover:border-red-800/60 hover:bg-red-950/55 hover:text-red-200 active:scale-[0.98] cursor-pointer"
+              >
+                Disconnect
+              </button>
+            </div>
+          )}
+
           {showControlsOption && (
-            <div className="flex flex-col gap-3 pt-4">
+            <div className="flex flex-col gap-3 py-4">
               <div className="flex items-center justify-between gap-3">
                 <span className="text-sm font-semibold text-[#F5F5F4]">
                   Controls &amp; Emotes
@@ -168,7 +215,7 @@ export function SettingsModal({
                   Customize Controls &amp; Emotes
                 </button>
                 <p className="text-center text-[11px] font-medium text-[#A8A29E]">
-                  Move buttons, resize, or pin quick-tap emotes
+                  Analog stick, buttons, D-pad, size, or quick emotes
                 </p>
               </div>
 
@@ -189,6 +236,42 @@ export function SettingsModal({
                 >
                   {showTouchControls ? 'On' : 'Off'}
                 </button>
+              </div>
+            </div>
+          )}
+
+          {isHost && onKickPlayer && otherPlayers.length > 0 && (
+            <div className="flex flex-col gap-2.5 pt-4">
+              <span className="text-sm font-semibold text-[#F5F5F4]">Players</span>
+              <div className="divide-y divide-[#3A3631] rounded-[12px] border border-[#3A3631] bg-[#181715]/70 px-3">
+                {otherPlayers.map((player) => (
+                  <div
+                    key={player.id}
+                    className="flex items-center justify-between gap-2 py-2"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: player.color }}
+                      />
+                      <span className="truncate text-xs font-semibold text-[#F5F5F4]">
+                        {player.name}
+                      </span>
+                      {player.isBot && (
+                        <span className="rounded bg-[#2C2925] px-1.5 py-0.5 text-[10px] font-semibold text-[#A8A29E]">
+                          Bot
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onKickPlayer(player.id)}
+                      className="shrink-0 rounded-[8px] border border-[#3A3631] bg-[#2C2925] px-2.5 py-1 text-[11px] font-semibold text-[#A8A29E] transition-[transform,background-color,border-color,color] duration-150 hover:border-red-800/60 hover:bg-red-950/55 hover:text-red-200 active:scale-[0.98] cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
           )}

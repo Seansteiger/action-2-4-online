@@ -1,15 +1,14 @@
 import type {
-  RaceHandlingPreset,
-  RaceTrackId,
   RoomSettings,
-  SoccerGoalSize,
   TankCustomization,
   TankDriftPreset,
   TankMapId,
   TankMapTheme,
+  TankTeamFormat,
+  TeamId,
 } from './constants.js';
 
-export type GameModeId = 'tank' | 'soccer' | 'race';
+export type GameModeId = 'tank';
 
 export type RoomPhase = 'lobby' | 'countdown' | 'playing' | 'gameover';
 
@@ -17,32 +16,26 @@ export interface PlayerInput {
   seq: number;
   /**
    * Tank: -1 (rotate left) .. +1 (rotate right)
-   * Race: -1 (steer left) .. +1 (steer right)
-   * Soccer: optional nudge X
    */
   moveX: number;
   /**
    * Tank: +1 (forward along facing angle) .. -1 (reverse)
-   * Race: optional brake (-1)
-   * Soccer: optional nudge Y
    */
   moveY: number;
   action: boolean;
   desiredAngle?: number;
   fireAngle?: number;
-  aimAngle?: number;
-  aimPower?: number;
-  flickAngle?: number;
-  flickPower?: number;
-  flickSeq?: number;
 }
+
+export type PlayerSlot = 0 | 1 | 2 | 3 | 4 | 5;
 
 export interface PlayerInfo {
   id: string;
   name: string;
-  slot: 0 | 1 | 2 | 3;
+  slot: PlayerSlot;
   color: string;
-  team: 0 | 1;
+  team: TeamId;
+  teamLocked?: boolean;
   ready: boolean;
   score: number;
   connected: boolean;
@@ -53,9 +46,6 @@ export interface PlayerInfo {
 export type EntityKind =
   | 'tank'
   | 'bullet'
-  | 'soccer_player'
-  | 'ball'
-  | 'car'
   | 'wall'
   | 'particle';
 
@@ -80,10 +70,7 @@ export interface EntityState {
   hp?: number;
   reloadPct?: number;
   bounces?: number;
-  boostPct?: number;
-  isDrifting?: boolean;
-  lap?: number;
-  team?: 0 | 1;
+  team?: TeamId;
   shape?: 'rect' | 'boulder' | 'circle' | 'poly' | 'capsule';
   variant?: string;
   /** Convex polygon vertices (world coordinates) for irregular rock walls */
@@ -95,8 +82,6 @@ export interface EntityState {
   by?: number;
   rA?: number;
   rB?: number;
-  aimAngle?: number;
-  aimPower?: number;
   trail?: Vec2[];
   lastInputSeq?: number;
   tankCustomization?: TankCustomization;
@@ -107,10 +92,6 @@ export type GameEventType =
   | 'reload_ready'
   | 'explosion'
   | 'bounce'
-  | 'goal'
-  | 'kick'
-  | 'boost'
-  | 'lap'
   | 'countdown'
   | 'win'
   | 'roundEnd';
@@ -167,21 +148,19 @@ export interface GameSnapshot {
   entities: EntityState[];
   scores: Record<string, number>;
   matchStats?: Record<string, PlayerMatchStats>;
-  teamScores?: [number, number];
+  teamScores?: [number, number] | [number, number, number];
   winnerText?: string;
   roundBanner?: string;
   roundNumber?: number;
   nextMapId?: TankMapId;
-  mapId?: TankMapId | RaceTrackId | 'pitch';
+  mapId?: TankMapId;
   tankMapState?: TankMapRuntimeState;
   winScore?: number;
-  soccerGoalSize?: SoccerGoalSize;
   reloadDurationMs?: number;
   tankSpeed?: number;
   tankDrift?: TankDriftPreset;
-  totalLaps?: number;
-  raceHandling?: RaceHandlingPreset;
   teamMode?: boolean;
+  tankFormat?: TankTeamFormat;
   events: GameEvent[];
 }
 
@@ -236,7 +215,11 @@ export const SOCKET_EVENTS = {
   ROOM_SELECT_TANK_CUSTOMIZATION: 'room:selectTankCustomization',
   ROOM_UPDATE_SETTINGS: 'room:updateSettings',
   ROOM_TOGGLE_READY: 'room:toggleReady',
+  ROOM_SWITCH_TEAM: 'room:switchTeam',
+  ROOM_TOGGLE_TEAM_LOCK: 'room:toggleTeamLock',
   ROOM_ADD_BOT: 'room:addBot',
+  ROOM_KICK: 'room:kick',
+  ROOM_KICKED: 'room:kicked',
   ROOM_START: 'room:start',
   ROOM_REMATCH: 'room:rematch',
   PLAYER_INPUT: 'player:input',
@@ -274,7 +257,10 @@ export interface ClientToServerEvents {
   }) => void;
   'room:updateSettings': (payload: Partial<RoomSettings>) => void;
   'room:toggleReady': () => void;
+  [SOCKET_EVENTS.ROOM_SWITCH_TEAM]: (payload: { playerId?: string; team?: TeamId }) => void;
+  [SOCKET_EVENTS.ROOM_TOGGLE_TEAM_LOCK]: (payload: { playerId: string; locked?: boolean }) => void;
   'room:addBot': () => void;
+  [SOCKET_EVENTS.ROOM_KICK]: (payload: { playerId: string }) => void;
   'room:start': () => void;
   'room:rematch': () => void;
   'player:input': (input: PlayerInput) => void;
@@ -289,6 +275,7 @@ export interface ServerToClientEvents {
   'room:state': (state: RoomState) => void;
   'game:snapshot': (snapshot: GameSnapshot) => void;
   'room:error': (payload: { message: string }) => void;
+  [SOCKET_EVENTS.ROOM_KICKED]: (payload: { reason: string }) => void;
   [SOCKET_EVENTS.ROOM_EMOTE_EVENT]: (payload: TankEmoteEvent) => void;
   [SOCKET_EVENTS.ROOM_CHAT_MESSAGE]: (payload: ChatMessage) => void;
   [SOCKET_EVENTS.VOICE_PEERS]: (payload: { peers: VoicePeerState[] }) => void;

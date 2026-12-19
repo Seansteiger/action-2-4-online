@@ -1,10 +1,11 @@
 import {
   DEFAULT_ROOM_SETTINGS,
-  RACE_CONFIG,
   TANK_CONFIG,
   TEAM_COLORS,
+  TEAM_NAMES,
   type GameSnapshot,
   type RoomState,
+  type TeamId,
 } from '@action24/shared';
 import { socketClient } from '../network/SocketClient';
 import { TankIcon } from './TankIcon';
@@ -17,6 +18,12 @@ export interface VictoryModalProps {
   onLeaveRoom?: () => void;
 }
 
+const TEAM_BADGE_CLASSES: Record<TeamId, string> = {
+  0: 'bg-red-950/50 text-red-300',
+  1: 'bg-blue-950/50 text-blue-300',
+  2: 'bg-emerald-950/50 text-emerald-300',
+};
+
 export function VictoryModal({
   room,
   snapshot,
@@ -25,29 +32,26 @@ export function VictoryModal({
   onLeaveRoom,
 }: VictoryModalProps): JSX.Element {
   const settings = room.settings ?? DEFAULT_ROOM_SETTINGS;
-  const mode = snapshot?.mode ?? room.mode;
   const isHost = localPlayerId !== null && room.hostId === localPlayerId;
   const tankWinScore =
     snapshot?.winScore ?? settings.tankWinScore ?? TANK_CONFIG.defaultWinScore;
-  const raceTotalLaps =
-    snapshot?.totalLaps ?? settings.raceTotalLaps ?? RACE_CONFIG.totalLaps;
-  const showTeamScores =
-    mode === 'soccer' || (mode === 'tank' && Boolean(snapshot?.teamMode ?? settings.tankTeamMode));
+  const tankFormat = snapshot?.tankFormat ?? settings.tankFormat;
+  const showTeamScores = Boolean(
+    snapshot?.teamMode ??
+      (settings.tankTeamMode ||
+        tankFormat === '2v2' ||
+        tankFormat === '3v3' ||
+        tankFormat === '2v2v2')
+  );
+  const isTriTeam =
+    tankFormat === '2v2v2' || (snapshot?.teamScores?.length ?? 0) === 3;
 
   const entries = room.players
     .map((player) => {
       const score = snapshot?.scores[player.id] ?? player.score ?? 0;
-      const car =
-        mode === 'race'
-          ? snapshot?.entities.find(
-              (e) =>
-                e.kind === 'car' && (e.ownerId === player.id || e.id === player.id)
-            )
-          : undefined;
       return {
         player,
         score,
-        lap: car?.lap,
       };
     })
     .sort((a, b) => b.score - a.score || a.player.slot - b.player.slot);
@@ -58,30 +62,23 @@ export function VictoryModal({
 
   const fallbackWinnerText = (() => {
     if (showTeamScores && teamScores) {
-      if (teamScores[0] > teamScores[1]) return 'Red Team Wins!';
-      if (teamScores[1] > teamScores[0]) return 'Blue Team Wins!';
+      const maxScore = Math.max(...teamScores);
+      const leaders = teamScores
+        .map((s, idx) => ({ s, idx }))
+        .filter((item) => item.s === maxScore);
+      if (leaders.length === 1) {
+        const teamName = TEAM_NAMES[leaders[0].idx as TeamId] ?? 'Team';
+        return `${teamName} Team Wins!`;
+      }
       return 'Match Over';
     }
     const topEntry = entries[0];
     return topEntry ? `${topEntry.player.name} Wins!` : 'Match Over';
   })();
   const winnerText = snapshot?.winnerText || fallbackWinnerText;
+  const isCompact = entries.length > 4;
 
-  const formatScoreLabel = (score: number, lap?: number): string => {
-    if (mode === 'tank') {
-      return `${score} / ${tankWinScore}`;
-    }
-    if (mode === 'race') {
-      if (score >= raceTotalLaps) {
-        return `${raceTotalLaps}/${raceTotalLaps} Laps`;
-      }
-      if (lap !== undefined) {
-        return `Lap ${Math.min(raceTotalLaps, Math.max(1, lap))}/${raceTotalLaps}`;
-      }
-      return `${score}/${raceTotalLaps} Laps`;
-    }
-    return `${score} ${score === 1 ? 'Goal' : 'Goals'}`;
-  };
+  const formatScoreLabel = (score: number): string => `${score} / ${tankWinScore}`;
 
   return (
     <div className="animate-victory-backdrop fixed inset-0 z-50 flex items-center justify-center bg-[#181715]/60 p-4 backdrop-blur-[3px]">
@@ -91,7 +88,7 @@ export function VictoryModal({
         aria-labelledby="victory-modal-title"
         className="animate-victory-enter max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] sm:p-5"
       >
-        <div className="pb-3.5 text-center">
+        <div className={`${isCompact ? 'pb-2.5' : 'pb-3.5'} text-center`}>
           {winnerText !== 'Match Over' && (
             <span className="text-xs font-bold tracking-wider text-[#D97706] uppercase">
               Match Over
@@ -106,36 +103,60 @@ export function VictoryModal({
         </div>
 
         {showTeamScores && teamScores && (
-          <div className="flex items-center justify-center gap-5 border-t border-[#3A3631] py-3">
-            <div className="flex items-center gap-2">
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ backgroundColor: TEAM_COLORS[0] }}
-              />
-              <span className="text-xs font-bold text-[#A8A29E]">Red</span>
-              <span className="font-mono text-xl font-bold text-[#F5F5F4] tabular-nums">
-                {teamScores[0]}
-              </span>
+          isTriTeam ? (
+            <div className={`grid grid-cols-3 gap-2 border-t border-[#3A3631] ${isCompact ? 'py-2' : 'py-3'}`}>
+              {([0, 1, 2] as const).map((teamId) => (
+                <div
+                  key={teamId}
+                  className="flex items-center justify-center gap-2 rounded-[10px] border border-[#3A3631] bg-[#181715]/60 px-2.5 py-1.5"
+                >
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: TEAM_COLORS[teamId] }}
+                  />
+                  <span className="text-xs font-bold text-[#A8A29E]">
+                    {TEAM_NAMES[teamId]}
+                  </span>
+                  <span className="font-mono text-lg font-bold text-[#F5F5F4] tabular-nums sm:text-xl">
+                    {teamScores[teamId] ?? 0}
+                  </span>
+                </div>
+              ))}
             </div>
-            <span className="text-xs font-semibold text-[#A8A29E]">–</span>
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-xl font-bold text-[#F5F5F4] tabular-nums">
-                {teamScores[1]}
-              </span>
-              <span className="text-xs font-bold text-[#A8A29E]">Blue</span>
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ backgroundColor: TEAM_COLORS[1] }}
-              />
+          ) : (
+            <div className={`flex items-center justify-center gap-5 border-t border-[#3A3631] ${isCompact ? 'py-2' : 'py-3'}`}>
+              <div className="flex items-center gap-2">
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: TEAM_COLORS[0] }}
+                />
+                <span className="text-xs font-bold text-[#A8A29E]">Red</span>
+                <span className="font-mono text-xl font-bold text-[#F5F5F4] tabular-nums">
+                  {teamScores[0]}
+                </span>
+              </div>
+              <span className="text-xs font-semibold text-[#A8A29E]">vs</span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-xl font-bold text-[#F5F5F4] tabular-nums">
+                  {teamScores[1]}
+                </span>
+                <span className="text-xs font-bold text-[#A8A29E]">Blue</span>
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: TEAM_COLORS[1] }}
+                />
+              </div>
             </div>
-          </div>
+          )
         )}
 
         <div className="divide-y divide-[#3A3631] border-y border-[#3A3631]">
-          {entries.map(({ player, score, lap }, index) => {
+          {entries.map(({ player, score }, index) => {
             const isLocal = player.id === localPlayerId;
-            const displayColor = showTeamScores ? TEAM_COLORS[player.team] : player.color;
-            const stats = mode === 'tank' ? snapshot?.matchStats?.[player.id] : undefined;
+            const displayColor = showTeamScores
+              ? TEAM_COLORS[player.team % TEAM_COLORS.length]
+              : player.color;
+            const stats = snapshot?.matchStats?.[player.id];
             const accuracyPct =
               stats && stats.shotsFired > 0
                 ? Math.round((stats.hits / stats.shotsFired) * 100)
@@ -143,24 +164,19 @@ export function VictoryModal({
             return (
               <div
                 key={player.id}
-                className="flex items-center justify-between gap-3 py-2.5"
+                className={`flex items-center justify-between ${
+                  isCompact ? 'gap-1.5 py-1.5' : 'gap-3 py-2.5'
+                }`}
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   <span className="w-6 shrink-0 font-mono text-xs font-bold text-[#A8A29E] tabular-nums">
                     #{index + 1}
                   </span>
-                  {mode === 'tank' ? (
-                    <TankIcon
-                      color={displayColor}
-                      customization={player.tankCustomization}
-                      className="h-5 w-7 shrink-0"
-                    />
-                  ) : (
-                    <span
-                      className="h-3 w-3 shrink-0 rounded-full"
-                      style={{ backgroundColor: player.color }}
-                    />
-                  )}
+                  <TankIcon
+                    color={displayColor}
+                    customization={player.tankCustomization}
+                    className="h-5 w-7 shrink-0"
+                  />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="truncate text-sm font-bold text-[#F5F5F4]">
@@ -175,8 +191,10 @@ export function VictoryModal({
                         </span>
                       )}
                       {showTeamScores && (
-                        <span className="text-[11px] font-semibold text-[#A8A29E]">
-                          {player.team === 0 ? 'Red' : 'Blue'}
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${TEAM_BADGE_CLASSES[player.team] ?? TEAM_BADGE_CLASSES[0]}`}
+                        >
+                          {TEAM_NAMES[player.team] ?? 'Red'}
                         </span>
                       )}
                     </div>
@@ -200,7 +218,7 @@ export function VictoryModal({
                 </div>
 
                 <span className="shrink-0 font-mono text-sm font-bold text-[#F5F5F4] tabular-nums">
-                  {formatScoreLabel(score, lap)}
+                  {formatScoreLabel(score)}
                 </span>
               </div>
             );

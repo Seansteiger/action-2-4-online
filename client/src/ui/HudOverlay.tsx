@@ -1,8 +1,5 @@
-import { useEffect, useState } from 'react';
 import {
   DEFAULT_ROOM_SETTINGS,
-  RACE_CONFIG,
-  SOCCER_CONFIG,
   TANK_CONFIG,
   TANK_MAPS,
   TEAM_COLORS,
@@ -21,9 +18,7 @@ export interface HudOverlayProps {
   onOpenSettings: () => void;
   onLeaveRoom?: () => void;
   voiceState?: VoiceUiState;
-  onJoinVoice?: () => void;
-  onLeaveVoice?: () => void;
-  onToggleVoiceMute?: () => void;
+  onToggleMic?: () => void;
 }
 
 function MicIcon({ className }: { className?: string }): JSX.Element {
@@ -65,13 +60,6 @@ function MicOffIcon({ className }: { className?: string }): JSX.Element {
       <line x1="12" x2="12" y1="19" y2="22" />
     </svg>
   );
-}
-
-function formatRoundsToGo(lap: number, totalLaps: number): string {
-  const safeTotal = Math.max(1, totalLaps);
-  const clampedLap = Math.min(safeTotal, Math.max(1, lap));
-  const remaining = Math.max(1, safeTotal - (clampedLap - 1));
-  return remaining === 1 ? 'Final Lap' : `${remaining} Laps Left`;
 }
 
 function getPingIndicator(pingMs: number | null): {
@@ -120,71 +108,37 @@ export function HudOverlay({
   onOpenSettings,
   onLeaveRoom,
   voiceState,
-  onJoinVoice,
-  onLeaveVoice,
-  onToggleVoiceMute,
+  onToggleMic,
 }: HudOverlayProps): JSX.Element {
-  const [soccerHintDismissed, setSoccerHintDismissed] = useState(false);
-  const [soccerHintExpired, setSoccerHintExpired] = useState(false);
   const fullscreenActive = useIsFullscreen();
   const canFullscreen = isFullscreenSupported();
 
   const settings = room.settings ?? DEFAULT_ROOM_SETTINGS;
-  const mode = snapshot?.mode ?? room.mode;
   const phase = snapshot?.phase ?? room.phase;
   const sortedPlayers = [...room.players].sort((a, b) => a.slot - b.slot);
 
-  useEffect(() => {
-    if (mode !== 'soccer') {
-      setSoccerHintDismissed(false);
-      setSoccerHintExpired(false);
-      return;
-    }
-    setSoccerHintExpired(false);
-    if (phase !== 'playing') {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setSoccerHintExpired(true);
-    }, 5500);
-    return () => window.clearTimeout(timer);
-  }, [mode, phase, room.code]);
-
-  const soccerHintVisible = mode === 'soccer' && !soccerHintDismissed && !soccerHintExpired;
-
   const tankWinScore =
     snapshot?.winScore ?? settings.tankWinScore ?? TANK_CONFIG.defaultWinScore;
-  const tankTeamMode = snapshot?.teamMode ?? settings.tankTeamMode;
-  const soccerWinScore =
-    snapshot?.winScore ?? settings.soccerWinScore ?? SOCCER_CONFIG.defaultWinScore;
-  const raceTotalLaps =
-    snapshot?.totalLaps ?? settings.raceTotalLaps ?? RACE_CONFIG.totalLaps;
-
-  const localPlayer = sortedPlayers.find((p) => p.id === localPlayerId) ?? null;
-  const localCar =
-    mode === 'race' && localPlayerId && snapshot
-      ? snapshot.entities.find(
-          (e) =>
-            e.kind === 'car' && (e.ownerId === localPlayerId || e.id === localPlayerId)
-        )
-      : undefined;
-  const localLap =
-    localCar?.lap ?? (localPlayerId ? snapshot?.scores[localPlayerId] : undefined) ?? 1;
-
-  const raceStandings =
-    mode === 'race'
-      ? [...sortedPlayers]
-          .map((player) => {
-            const car = snapshot?.entities.find(
-              (e) => e.kind === 'car' && (e.ownerId === player.id || e.id === player.id)
-            );
-            const rawLap = car?.lap ?? snapshot?.scores[player.id] ?? 1;
-            const lap = Math.min(raceTotalLaps, Math.max(1, rawLap));
-            const score = snapshot?.scores[player.id] ?? player.score ?? 0;
-            return { player, lap, score };
-          })
-          .sort((a, b) => b.lap - a.lap || b.score - a.score || a.player.slot - b.player.slot)
-      : [];
+  const tankFormat = snapshot?.tankFormat ?? settings.tankFormat;
+  const tankTeamMode = Boolean(
+    snapshot?.teamMode ??
+      (settings.tankTeamMode ||
+        tankFormat === '2v2' ||
+        tankFormat === '3v3' ||
+        tankFormat === '2v2v2')
+  );
+  const isTriTeam =
+    tankFormat === '2v2v2' || (snapshot?.teamScores?.length ?? 0) === 3;
+  const redPlayers = sortedPlayers.filter((p) => p.team === 0);
+  const bluePlayers = sortedPlayers.filter((p) => p.team === 1);
+  const greenPlayers = sortedPlayers.filter((p) => p.team === 2);
+  const isTankAlive = (playerId: string): boolean => {
+    const tank = snapshot?.entities.find(
+      (e) => e.kind === 'tank' && (e.ownerId === playerId || e.id === playerId)
+    );
+    return tank ? (tank.hp ?? 1) > 0 : true;
+  };
+  const compactPlayerPills = sortedPlayers.length > 4;
 
   const countdownDisplay =
     snapshot?.phase === 'countdown'
@@ -203,7 +157,7 @@ export function HudOverlay({
   );
   const pingIndicator = getPingIndicator(pingMs);
   const tankMapInfo =
-    mode === 'tank' && snapshot?.mapId && snapshot.mapId in TANK_MAPS
+    snapshot?.mapId && snapshot.mapId in TANK_MAPS
       ? TANK_MAPS[snapshot.mapId as keyof typeof TANK_MAPS]
       : null;
   const tankStageLabel = tankMapInfo
@@ -248,141 +202,161 @@ export function HudOverlay({
         </div>
 
         <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
-          {mode === 'tank' && (
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {sortedPlayers.map((player) => {
-                const kills = snapshot?.scores[player.id] ?? player.score ?? 0;
-                const isLocal = player.id === localPlayerId;
-                const isSpeaking = Boolean(voiceState?.speakingIds.includes(player.id));
-                return (
-                  <div
-                    key={player.id}
-                    className={`flex items-center gap-2 rounded-[10px] border bg-[#181715]/40 px-2.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] ${
-                      isLocal ? 'border-[#D97706]/55' : 'border-white/12'
-                    }`}
-                  >
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: player.color }}
-                    />
-                    <span className="max-w-[78px] truncate text-xs font-bold text-[#F5F5F4] sm:max-w-[110px]">
-                      {player.name}
-                    </span>
-                    {isSpeaking && (
-                      <span
-                        aria-label="Speaking"
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
-                      />
-                    )}
-                    <span className="font-mono text-xs font-bold text-[#A8A29E] tabular-nums">
-                      <span className="text-[#F5F5F4]">{kills}</span>/{tankWinScore}
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {tankTeamMode ? (
+                isTriTeam ? (
+                  <div className="flex items-center gap-1.5 rounded-[10px] border border-white/12 bg-[#181715]/48 px-2.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] sm:gap-2.5 sm:px-3.5">
+                    {[
+                      {
+                        id: 0,
+                        label: 'Red',
+                        textClass: 'text-[#EF4444]',
+                        swatchColor: TEAM_COLORS[0],
+                        dotAliveClass: 'bg-[#DC2626] ring-1 ring-red-300/45',
+                        players: redPlayers,
+                        score: snapshot?.teamScores?.[0] ?? 0,
+                      },
+                      {
+                        id: 1,
+                        label: 'Blue',
+                        textClass: 'text-[#60A5FA]',
+                        swatchColor: TEAM_COLORS[1],
+                        dotAliveClass: 'bg-[#3B82F6] ring-1 ring-blue-200/45',
+                        players: bluePlayers,
+                        score: snapshot?.teamScores?.[1] ?? 0,
+                      },
+                      {
+                        id: 2,
+                        label: 'Green',
+                        textClass: 'text-[#4ADE80]',
+                        swatchColor: TEAM_COLORS[2],
+                        dotAliveClass: 'bg-[#16A34A] ring-1 ring-emerald-200/45',
+                        players: greenPlayers,
+                        score: snapshot?.teamScores?.[2] ?? 0,
+                      },
+                    ].map((teamItem, idx) => (
+                      <div key={teamItem.id} className="flex items-center gap-1 sm:gap-1.5">
+                        {idx > 0 && (
+                          <span className="mr-0.5 text-[11px] font-semibold text-[#A8A29E] sm:mr-1">
+                            ·
+                          </span>
+                        )}
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: teamItem.swatchColor }}
+                        />
+                        <span className={`text-[11px] font-bold sm:text-xs ${teamItem.textClass}`}>
+                          {teamItem.label}
+                        </span>
+                        <span className="font-mono text-sm font-bold text-[#F5F5F4] tabular-nums sm:text-base">
+                          {teamItem.score}
+                        </span>
+                        <div
+                          className="flex items-center gap-0.5 sm:gap-1"
+                          aria-label={`${teamItem.label} tanks alive`}
+                        >
+                          {teamItem.players.map((p) => {
+                            const alive = isTankAlive(p.id);
+                            return (
+                              <span
+                                key={p.id}
+                                title={`${p.name}${alive ? '' : ' (Out)'}`}
+                                className={`h-2 w-2 rounded-full transition-opacity duration-150 ${
+                                  alive
+                                    ? teamItem.dotAliveClass
+                                    : 'border border-[#A8A29E]/55 bg-transparent opacity-60'
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+
+                    <span className="border-l border-white/15 pl-1.5 font-mono text-[11px] font-semibold text-[#A8A29E] tabular-nums sm:pl-2">
+                      /{tankWinScore}
                     </span>
                   </div>
-                );
-              })}
+                ) : (
+                  <div className="flex items-center gap-2 rounded-[10px] border border-white/12 bg-[#181715]/40 px-2.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] sm:gap-2.5 sm:px-3">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-[#EF4444] sm:text-xs">Red</span>
+                      <div className="flex items-center gap-1" aria-label="Red tanks alive">
+                        {redPlayers.map((p) => {
+                          const alive = isTankAlive(p.id);
+                          return (
+                            <span
+                              key={p.id}
+                              title={`${p.name}${alive ? '' : ' (Out)'}`}
+                              className={`h-2 w-2 rounded-full transition-opacity duration-150 ${
+                                alive
+                                  ? 'bg-[#DC2626] ring-1 ring-red-300/45'
+                                  : 'border border-[#A8A29E]/55 bg-transparent opacity-60'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+                      <span className="font-mono text-sm font-bold text-[#F5F5F4] tabular-nums sm:text-base">
+                        {snapshot?.teamScores?.[0] ?? 0}
+                      </span>
+                    </div>
 
-              {tankTeamMode && (
-                <div className="flex items-center gap-2.5 rounded-[10px] border border-white/12 bg-[#181715]/40 px-3 py-1 text-xs font-bold tabular-nums [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
-                  <span className="flex items-center gap-1.5">
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: TEAM_COLORS[0] }}
-                    />
-                    <span className="text-[#F5F5F4]">{snapshot?.teamScores?.[0] ?? 0}</span>
-                  </span>
-                  <span className="text-[#A8A29E]">–</span>
-                  <span className="flex items-center gap-1.5">
-                    <span className="text-[#F5F5F4]">{snapshot?.teamScores?.[1] ?? 0}</span>
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: TEAM_COLORS[1] }}
-                    />
-                  </span>
-                </div>
-              )}
+                    <span className="text-[11px] font-semibold text-[#A8A29E]">vs</span>
 
-              {tankStageLabel && (
-                <div className="flex items-center rounded-[10px] border border-white/12 bg-[#181715]/40 px-2.5 py-1 text-[10px] font-semibold text-[#A8A29E] [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] sm:text-[11px]">
-                  {tankStageLabel}
-                </div>
-              )}
-            </div>
-          )}
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-sm font-bold text-[#F5F5F4] tabular-nums sm:text-base">
+                        {snapshot?.teamScores?.[1] ?? 0}
+                      </span>
+                      <div className="flex items-center gap-1" aria-label="Blue tanks alive">
+                        {bluePlayers.map((p) => {
+                          const alive = isTankAlive(p.id);
+                          return (
+                            <span
+                              key={p.id}
+                              title={`${p.name}${alive ? '' : ' (Out)'}`}
+                              className={`h-2 w-2 rounded-full transition-opacity duration-150 ${
+                                alive
+                                  ? 'bg-[#3B82F6] ring-1 ring-blue-200/45'
+                                  : 'border border-[#A8A29E]/55 bg-transparent opacity-60'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+                      <span className="text-[11px] font-bold text-[#60A5FA] sm:text-xs">Blue</span>
+                    </div>
 
-          {mode === 'soccer' && (
-            <>
-              <div className="flex items-center gap-3 rounded-[10px] border border-white/12 bg-[#181715]/40 px-3.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: TEAM_COLORS[0] }}
-                  />
-                  <span className="text-xs font-bold text-[#A8A29E]">Red</span>
-                  <span className="font-mono text-base font-bold text-[#F5F5F4] tabular-nums">
-                    {snapshot?.teamScores?.[0] ?? 0}
-                  </span>
-                </div>
-                <span className="text-xs font-semibold text-[#A8A29E]">–</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-base font-bold text-[#F5F5F4] tabular-nums">
-                    {snapshot?.teamScores?.[1] ?? 0}
-                  </span>
-                  <span className="text-xs font-bold text-[#A8A29E]">Blue</span>
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: TEAM_COLORS[1] }}
-                  />
-                </div>
-                <span className="border-l border-white/15 pl-2.5 font-mono text-xs font-semibold text-[#A8A29E] tabular-nums">
-                  First to {soccerWinScore}
-                </span>
-              </div>
-
-              {soccerHintVisible && phase !== 'gameover' && (
-                <button
-                  type="button"
-                  onClick={() => setSoccerHintDismissed(true)}
-                  className="pointer-events-auto rounded-[10px] border border-white/12 bg-[#181715]/40 px-3 py-1 text-xs font-medium text-[#F5F5F4]/90 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer"
-                >
-                  Drag back and release to flick
-                </button>
-              )}
-            </>
-          )}
-
-          {mode === 'race' && (
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {localPlayer && (
-                <div className="flex items-center gap-2 rounded-[10px] border border-[#D97706]/55 bg-[#181715]/40 px-3 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: localPlayer.color }}
-                  />
-                  <span className="text-xs font-bold text-[#F5F5F4] tabular-nums">
-                    {formatRoundsToGo(localLap, raceTotalLaps)}
-                  </span>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-center gap-1.5">
-                {raceStandings.map(({ player, lap }, idx) => {
+                    <span className="border-l border-white/15 pl-2 font-mono text-[11px] font-semibold text-[#A8A29E] tabular-nums">
+                      /{tankWinScore}
+                    </span>
+                  </div>
+                )
+              ) : (
+                sortedPlayers.map((player) => {
+                  const kills = snapshot?.scores[player.id] ?? player.score ?? 0;
                   const isLocal = player.id === localPlayerId;
                   const isSpeaking = Boolean(voiceState?.speakingIds.includes(player.id));
                   return (
                     <div
                       key={player.id}
-                      className={`flex items-center gap-1.5 rounded-[10px] border bg-[#181715]/40 px-2.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] ${
-                        isLocal ? 'border-[#D97706]/55' : 'border-white/12'
-                      }`}
+                      className={`flex items-center rounded-[10px] border bg-[#181715]/40 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] ${
+                        compactPlayerPills
+                          ? 'gap-1.5 px-2 py-0.5 text-[11px]'
+                          : 'gap-2 px-2.5 py-1 text-xs'
+                      } ${isLocal ? 'border-[#D97706]/55' : 'border-white/12'}`}
                     >
-                      <span className="font-mono text-[11px] font-bold text-[#A8A29E] tabular-nums">
-                        #{idx + 1}
-                      </span>
                       <span
-                        className="h-2 w-2 shrink-0 rounded-full"
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
                         style={{ backgroundColor: player.color }}
                       />
-                      <span className="max-w-[70px] truncate text-xs font-semibold text-[#F5F5F4]">
+                      <span
+                        className={`truncate font-bold text-[#F5F5F4] ${
+                          compactPlayerPills
+                            ? 'max-w-[60px] sm:max-w-[84px]'
+                            : 'max-w-[78px] sm:max-w-[110px]'
+                        }`}
+                      >
                         {player.name}
                       </span>
                       {isSpeaking && (
@@ -391,80 +365,87 @@ export function HudOverlay({
                           className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
                         />
                       )}
-                      <span className="font-mono text-[11px] font-bold text-[#D97706] tabular-nums">
-                        {lap}/{raceTotalLaps}
+                      <span className="font-mono font-bold text-[#A8A29E] tabular-nums">
+                        <span className="text-[#F5F5F4]">{kills}</span>/{tankWinScore}
                       </span>
                     </div>
                   );
-                })}
-              </div>
-            </div>
-          )}
+                })
+              )}
+
+              {tankStageLabel && (
+                <div className="flex items-center rounded-[10px] border border-white/12 bg-[#181715]/40 px-2.5 py-1 text-[10px] font-semibold text-[#A8A29E] [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] sm:text-[11px]">
+                  {tankStageLabel}
+                </div>
+              )}
+          </div>
         </div>
 
         <div className="relative flex shrink-0 items-center gap-1.5">
-          {voiceState?.supported && (
-            !voiceState.joined ? (
-              <button
-                type="button"
-                disabled={isGameOver || voiceState.connecting}
-                onClick={onJoinVoice}
-                aria-label="Join voice chat"
-                title={voiceState.connecting ? 'Joining voice' : 'Join voice'}
-                className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
-              >
-                <MicIcon className="h-4 w-4" />
-              </button>
-            ) : (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  disabled={isGameOver}
-                  onClick={onToggleVoiceMute}
-                  aria-label={voiceState.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-                  title={voiceState.micMuted ? 'Unmute mic' : 'Mute mic'}
-                  className={`${interactivePointerClass} relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7 ${
-                    voiceState.micMuted
-                      ? 'border-red-800/70 bg-red-950/60 text-red-200 hover:bg-red-900/70'
-                      : 'border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 hover:bg-[#181715]/78 hover:text-[#F5F5F4]'
+          {voiceState?.supported && onToggleMic && (
+            <button
+              type="button"
+              disabled={isGameOver || (voiceState.connecting && !voiceState.joined)}
+              onPointerDown={(e) => {
+                if (isGameOver || (voiceState.connecting && !voiceState.joined)) {
+                  return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                onToggleMic();
+              }}
+              onKeyDown={(e) => {
+                if (isGameOver || (voiceState.connecting && !voiceState.joined) || e.repeat) {
+                  return;
+                }
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onToggleMic();
+                }
+              }}
+              aria-label={
+                !voiceState.joined
+                  ? 'Join mic'
+                  : voiceState.micMuted
+                    ? 'Unmute mic'
+                    : 'Mute mic'
+              }
+              title={
+                !voiceState.joined
+                  ? voiceState.connecting
+                    ? 'Connecting mic'
+                    : 'Join mic'
+                  : voiceState.micMuted
+                    ? 'Unmute mic'
+                    : 'Mute mic'
+              }
+              className={`${interactivePointerClass} relative inline-flex h-7 w-7 shrink-0 touch-none select-none items-center justify-center rounded-[10px] border transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7 ${
+                !voiceState.joined
+                  ? 'border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 hover:bg-[#181715]/78 hover:text-[#F5F5F4]'
+                  : voiceState.micMuted
+                    ? 'border-red-800/70 bg-red-950/60 text-red-200 hover:bg-red-900/70'
+                    : 'border-emerald-500/45 bg-emerald-950/65 text-emerald-200 hover:bg-emerald-900/75'
+              }`}
+            >
+              {voiceState.joined && voiceState.micMuted ? (
+                <MicOffIcon className="h-4 w-4" />
+              ) : (
+                <MicIcon
+                  className={`h-4 w-4 ${
+                    voiceState.joined && !voiceState.micMuted ? 'text-emerald-300' : ''
                   }`}
-                >
-                  {voiceState.micMuted ? (
-                    <MicOffIcon className="h-4 w-4" />
-                  ) : (
-                    <MicIcon className="h-4 w-4" />
-                  )}
-                  {localSpeaking && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-emerald-500"
-                    />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  disabled={isGameOver}
-                  onClick={onLeaveVoice}
-                  aria-label="Leave voice chat"
-                  title="Leave voice"
-                  className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-white/12 bg-[#181715]/42 text-[#A8A29E] transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
-                >
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={2}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                    className="h-3.5 w-3.5"
-                  >
-                    <path d="M18 6 6 18" />
-                    <path d="m6 6 12 12" />
-                  </svg>
-                </button>
-              </div>
-            )
+                />
+              )}
+              {voiceState.joined && !voiceState.micMuted && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${
+                    localSpeaking ? 'bg-emerald-300' : 'bg-emerald-400/70'
+                  }`}
+                />
+              )}
+            </button>
           )}
 
           {canFullscreen && (

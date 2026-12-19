@@ -2,22 +2,16 @@ import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
   DEFAULT_TANK_CUSTOMIZATION,
-  RACE_CONFIG,
-  SOCCER_CONFIG,
-  SOCCER_GOAL_HEIGHTS,
   TANK_ACCENT_HEX,
   TANK_CONFIG,
   TANK_MAPS,
   transformPolygon,
   type EntityState,
   type GameEvent,
-  type GameModeId,
   type GameSnapshot,
   type GateRuntimeState,
   type PlayerInfo,
-  type RaceTrackId,
   type RotatorRuntimeState,
-  type SoccerGoalSize,
   type TankCustomization,
   type TankHullStyle,
   type TankMapId,
@@ -30,12 +24,6 @@ import {
   TextureAtlas,
   tracePolyPath,
 } from './TextureAtlas';
-
-export interface SoccerAimPreview {
-  active: boolean;
-  angle: number;
-  power: number;
-}
 
 export interface VictoryDanceVisual {
   winnerId: string;
@@ -80,7 +68,7 @@ export class ParticleSystem {
     this.particles.length = 0;
   }
 
-  public spawnFromEvents(events: GameEvent[], mode: GameModeId): void {
+  public spawnFromEvents(events: GameEvent[]): void {
     for (const event of events) {
       const x = event.x ?? ARENA_WIDTH / 2;
       const y = event.y ?? ARENA_HEIGHT / 2;
@@ -89,26 +77,14 @@ export class ParticleSystem {
         case 'explosion':
           this.spawnExplosion(x, y);
           break;
-        case 'goal':
-          this.spawnGoalConfetti(x, y);
-          break;
         case 'win':
           // Victory confetti is orchestrated by GameCanvas on gameover transition
           break;
-        case 'boost':
-          this.spawnBoostSparks(x, y);
-          break;
         case 'bounce':
-          this.spawnBounceSparks(x, y, mode);
+          this.spawnBounceSparks(x, y);
           break;
         case 'shoot':
           this.spawnMuzzleFlash(x, y);
-          break;
-        case 'kick':
-          this.spawnKickBurst(x, y);
-          break;
-        case 'lap':
-          this.spawnLapSparkles(x, y);
           break;
         case 'reload_ready':
         case 'countdown':
@@ -116,26 +92,6 @@ export class ParticleSystem {
           break;
       }
     }
-  }
-
-  public spawnDriftSmoke(x: number, y: number): void {
-    if (Math.random() > 0.45) return;
-    this.push({
-      x: x + (Math.random() - 0.5) * 8,
-      y: y + (Math.random() - 0.5) * 8,
-      vx: (Math.random() - 0.5) * 28,
-      vy: (Math.random() - 0.5) * 28,
-      size: 4 + Math.random() * 4,
-      color: '#F1F5F9',
-      alpha: 0.42,
-      life: 0,
-      maxLife: 0.34,
-      drag: 0.94,
-      gravity: 0,
-      shape: 'circle',
-      angle: 0,
-      spin: 0,
-    });
   }
 
   public updateAndDraw(ctx: CanvasRenderingContext2D, dtSec: number): void {
@@ -348,47 +304,6 @@ export class ParticleSystem {
     }
   }
 
-  private spawnGoalConfetti(x: number, y: number): void {
-    this.push({
-      x,
-      y,
-      vx: 0,
-      vy: 0,
-      size: 40,
-      color: '#FFFFFF',
-      alpha: 0.85,
-      life: 0,
-      maxLife: 0.45,
-      drag: 1,
-      gravity: 0,
-      shape: 'ring',
-      angle: 0,
-      spin: 0,
-    });
-
-    const dirToCenter = x < ARENA_WIDTH / 2 ? 1 : -1;
-    for (let i = 0; i < 52; i++) {
-      const a = (Math.random() - 0.5) * Math.PI * 1.1 + (dirToCenter > 0 ? 0 : Math.PI);
-      const speed = 130 + Math.random() * 340;
-      this.push({
-        x,
-        y: y + (Math.random() - 0.5) * 80,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed - 60,
-        size: 5 + Math.random() * 5,
-        color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
-        alpha: 1,
-        life: 0,
-        maxLife: 0.85 + Math.random() * 0.55,
-        drag: 0.96,
-        gravity: 170,
-        shape: 'rect',
-        angle: Math.random() * Math.PI * 2,
-        spin: (Math.random() - 0.5) * 14,
-      });
-    }
-  }
-
   public spawnWinConfetti(focusX?: number, focusY?: number, accentColor?: string): void {
     const palette = accentColor
       ? [...CONFETTI_COLORS, accentColor, accentColor]
@@ -546,32 +461,7 @@ export class ParticleSystem {
     }
   }
 
-  private spawnBoostSparks(x: number, y: number): void {
-    const colors = ['#38BDF8', '#FACC15', '#FB923C', '#FFFFFF'];
-    for (let i = 0; i < 12; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const speed = 55 + Math.random() * 145;
-      this.push({
-        x,
-        y,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed,
-        size: 2.5 + Math.random() * 3,
-        color: colors[i % colors.length],
-        alpha: 0.9,
-        life: 0,
-        maxLife: 0.24,
-        drag: 0.92,
-        gravity: 0,
-        shape: 'circle',
-        angle: 0,
-        spin: 0,
-      });
-    }
-  }
-
-  private spawnBounceSparks(x: number, y: number, mode: GameModeId): void {
-    const color = mode === 'tank' ? '#FDE047' : '#F8FAFC';
+  private spawnBounceSparks(x: number, y: number): void {
     for (let i = 0; i < 8; i++) {
       const a = Math.random() * Math.PI * 2;
       const speed = 65 + Math.random() * 135;
@@ -581,7 +471,7 @@ export class ParticleSystem {
         vx: Math.cos(a) * speed,
         vy: Math.sin(a) * speed,
         size: 2 + Math.random() * 2,
-        color: i % 2 === 0 ? color : '#FB923C',
+        color: i % 2 === 0 ? '#FDE047' : '#FB923C',
         alpha: 0.95,
         life: 0,
         maxLife: 0.17,
@@ -593,54 +483,11 @@ export class ParticleSystem {
       });
     }
   }
-
-  private spawnKickBurst(x: number, y: number): void {
-    this.push({
-      x,
-      y,
-      vx: 0,
-      vy: 0,
-      size: 16,
-      color: '#FFFFFF',
-      alpha: 0.72,
-      life: 0,
-      maxLife: 0.2,
-      drag: 1,
-      gravity: 0,
-      shape: 'ring',
-      angle: 0,
-      spin: 0,
-    });
-  }
-
-  private spawnLapSparkles(x: number, y: number): void {
-    for (let i = 0; i < 16; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const speed = 60 + Math.random() * 140;
-      this.push({
-        x,
-        y,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed,
-        size: 3 + Math.random() * 3.5,
-        color: i % 2 === 0 ? '#FACC15' : '#FFFFFF',
-        alpha: 0.95,
-        life: 0,
-        maxLife: 0.42,
-        drag: 0.94,
-        gravity: 0,
-        shape: 'rect',
-        angle: Math.random() * Math.PI,
-        spin: (Math.random() - 0.5) * 10,
-      });
-    }
-  }
 }
 
 export class SkidMarkSystem {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
-  private prevCarPos = new Map<string, { x: number; y: number; angle: number }>();
 
   private ensureLayer(): CanvasRenderingContext2D | null {
     if (typeof document === 'undefined') return null;
@@ -654,7 +501,6 @@ export class SkidMarkSystem {
   }
 
   public clear(): void {
-    this.prevCarPos.clear();
     if (this.ctx) {
       this.ctx.clearRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
     }
@@ -684,50 +530,6 @@ export class SkidMarkSystem {
     lctx.restore();
   }
 
-  public recordCars(cars: EntityState[], particles?: ParticleSystem): void {
-    const lctx = this.ensureLayer();
-    if (!lctx) return;
-
-    for (const car of cars) {
-      const prev = this.prevCarPos.get(car.id);
-      const curr = { x: car.x, y: car.y, angle: car.angle };
-      this.prevCarPos.set(car.id, curr);
-      if (!prev) continue;
-
-      const moveDist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
-      if (moveDist < 0.4 || moveDist > 120) continue;
-
-      if (car.isDrifting) {
-        const rearDist = (car.width ?? RACE_CONFIG.carWidth) * 0.34;
-        const halfTrack = (car.height ?? RACE_CONFIG.carHeight) * 0.4;
-
-        lctx.save();
-        lctx.strokeStyle = 'rgba(15, 15, 18, 0.35)';
-        lctx.lineWidth = 3.2;
-        lctx.lineCap = 'round';
-
-        for (const side of [-1, 1]) {
-          const pRearX = prev.x - Math.cos(prev.angle) * rearDist - Math.sin(prev.angle) * halfTrack * side;
-          const pRearY = prev.y - Math.sin(prev.angle) * rearDist + Math.cos(prev.angle) * halfTrack * side;
-          const cRearX = curr.x - Math.cos(curr.angle) * rearDist - Math.sin(curr.angle) * halfTrack * side;
-          const cRearY = curr.y - Math.sin(curr.angle) * rearDist + Math.cos(curr.angle) * halfTrack * side;
-
-          lctx.beginPath();
-          lctx.moveTo(pRearX, pRearY);
-          lctx.lineTo(cRearX, cRearY);
-          lctx.stroke();
-        }
-        lctx.restore();
-
-        if (particles) {
-          const smokeX = curr.x - Math.cos(curr.angle) * rearDist;
-          const smokeY = curr.y - Math.sin(curr.angle) * rearDist;
-          particles.spawnDriftSmoke(smokeX, smokeY);
-        }
-      }
-    }
-  }
-
   public draw(ctx: CanvasRenderingContext2D): void {
     if (this.canvas) {
       ctx.drawImage(this.canvas, 0, 0);
@@ -743,15 +545,11 @@ function getAtlas(ctx: CanvasRenderingContext2D): TextureAtlas {
   return sharedAtlas;
 }
 
-// Per-entity client animation trackers (treads, recoil, reload ready flash, ball spin, front steer)
+// Per-entity client animation trackers (treads, recoil, reload ready flash)
 const tankTreadOffsets = new Map<string, number>();
 const tankRecoilTimers = new Map<string, number>();
 const tankPrevReloadMap = new Map<string, number>();
 const tankReadyFlashTimers = new Map<string, number>();
-const carPrevAngles = new Map<string, number>();
-const carPrevBoostMap = new Map<string, number>();
-const carBoostFlameTimers = new Map<string, number>();
-let soccerBallSpinAngle = 0;
 
 export function triggerTankRecoil(ownerId: string): void {
   tankRecoilTimers.set(ownerId, 0.14);
@@ -2169,569 +1967,6 @@ function drawBullet(ctx: CanvasRenderingContext2D, bullet: EntityState): void {
 }
 
 // ============================================================================
-// MODULE 2.2: TABLET SOCCER VISUALS (GLOSSY STADIUM PITCH + GOAL PULSE)
-// ============================================================================
-
-function drawSoccerGoalsOverlay(
-  ctx: CanvasRenderingContext2D,
-  goalFlashIntensity: number,
-  goalSize: SoccerGoalSize = 'big'
-): void {
-  const mx = SOCCER_CONFIG.pitchMarginX;
-  const goalDepth = SOCCER_CONFIG.goalDepth;
-  const goalH = SOCCER_GOAL_HEIGHTS[goalSize] ?? SOCCER_CONFIG.goalHeight;
-  const goalTop = ARENA_HEIGHT / 2 - goalH / 2;
-
-  drawSingleGoalNet(ctx, mx - goalDepth, goalTop, goalDepth, goalH, '#DC2626', true, goalFlashIntensity);
-  drawSingleGoalNet(
-    ctx,
-    ARENA_WIDTH - mx,
-    goalTop,
-    goalDepth,
-    goalH,
-    '#2563EB',
-    false,
-    goalFlashIntensity
-  );
-}
-
-function drawSingleGoalNet(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  teamColor: string,
-  isLeft: boolean,
-  flash: number
-): void {
-  ctx.save();
-
-  // Net background tint that pulses bright white on 'goal'
-  ctx.fillStyle =
-    flash > 0.01
-      ? `rgba(255, 255, 255, ${(0.18 + flash * 0.55).toFixed(2)})`
-      : 'rgba(15, 23, 42, 0.22)';
-  ctx.fillRect(x, y, w, h);
-
-  // Translucent white diamond-mesh goal net
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(x, y, w, h);
-  ctx.clip();
-  ctx.strokeStyle =
-    flash > 0.01
-      ? `rgba(255, 255, 255, ${(0.55 + flash * 0.45).toFixed(2)})`
-      : 'rgba(255, 255, 255, 0.55)';
-  ctx.lineWidth = 1.25;
-  for (let offset = -h; offset < w + h; offset += 11) {
-    ctx.beginPath();
-    ctx.moveTo(x + offset, y);
-    ctx.lineTo(x + offset + h, y + h);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(x + offset + h, y);
-    ctx.lineTo(x + offset, y + h);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Goal frame bar
-  ctx.strokeStyle = teamColor;
-  ctx.lineWidth = 4.5;
-  ctx.lineJoin = 'round';
-  ctx.beginPath();
-  if (isLeft) {
-    ctx.moveTo(x + w, y);
-    ctx.lineTo(x, y);
-    ctx.lineTo(x, y + h);
-    ctx.lineTo(x + w, y + h);
-  } else {
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + w, y);
-    ctx.lineTo(x + w, y + h);
-    ctx.lineTo(x, y + h);
-  }
-  ctx.stroke();
-
-  // Metallic white goalposts
-  const postX = isLeft ? x + w : x;
-  for (const py of [y, y + h]) {
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-    ctx.beginPath();
-    ctx.arc(postX + 2, py + 2.5, 6.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    const postGrad = ctx.createRadialGradient(postX - 2, py - 2, 1, postX, py, 6.5);
-    postGrad.addColorStop(0, '#FFFFFF');
-    postGrad.addColorStop(1, '#CBD5E1');
-    ctx.fillStyle = postGrad;
-    ctx.beginPath();
-    ctx.arc(postX, py, 6.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#1E293B';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-  }
-
-  ctx.restore();
-}
-
-function drawCornerBumper(ctx: CanvasRenderingContext2D, wall: EntityState): void {
-  if (!wall.id.startsWith('corner_') && Math.abs(wall.angle) < 0.01) return;
-
-  const w = wall.width ?? 64;
-  const h = wall.height ?? 16;
-
-  ctx.save();
-  ctx.translate(wall.x, wall.y);
-  ctx.rotate(wall.angle);
-
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
-  drawRoundedRectPath(ctx, -w / 2 + 2, -h / 2 + 4, w, h, 4);
-  ctx.fill();
-
-  drawRoundedRectPath(ctx, -w / 2, -h / 2, w, h, 4);
-  ctx.fillStyle = '#F8FAFC';
-  ctx.fill();
-  ctx.strokeStyle = '#1E293B';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  ctx.restore();
-}
-
-function drawSoccerAimGuide(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  r: number,
-  aimAngle: number,
-  aimPower: number,
-  teamColor: string,
-  isRedTeam: boolean
-): void {
-  const clampedPower = Math.max(0, Math.min(1, aimPower));
-  const arrowLen = r + 32 + clampedPower * 120;
-
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(aimAngle);
-
-  const startX = r * 0.45;
-  const shaftEnd = arrowLen - 18;
-  ctx.beginPath();
-  ctx.moveTo(startX, -6);
-  ctx.lineTo(shaftEnd, -4);
-  ctx.lineTo(shaftEnd, -12);
-  ctx.lineTo(arrowLen, 0);
-  ctx.lineTo(shaftEnd, 12);
-  ctx.lineTo(shaftEnd, 4);
-  ctx.lineTo(startX, 6);
-  ctx.closePath();
-
-  ctx.fillStyle = isRedTeam
-    ? `rgba(220, 38, 38, ${(0.38 + clampedPower * 0.35).toFixed(2)})`
-    : `rgba(37, 99, 235, ${(0.38 + clampedPower * 0.35).toFixed(2)})`;
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-  ctx.lineWidth = 1.6;
-  ctx.lineJoin = 'round';
-  ctx.stroke();
-
-  // Pulled-back kicker figure behind disc
-  const figX = -(r + 11 + clampedPower * 11);
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
-  ctx.beginPath();
-  ctx.ellipse(figX + 2, 3, 9, 11, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.strokeStyle = '#F8FAFC';
-  ctx.lineWidth = 3.5;
-  ctx.lineCap = 'round';
-  for (const armY of [-9, 9]) {
-    ctx.beginPath();
-    ctx.moveTo(figX + 1, armY);
-    ctx.lineTo(figX + 11, armY * 0.72);
-    ctx.stroke();
-  }
-
-  ctx.fillStyle = '#F8FAFC';
-  ctx.strokeStyle = '#1E293B';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.ellipse(figX, 0, 7, 11, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.strokeStyle = teamColor;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(figX + 2, 0, 4.2, -0.9, 0.9);
-  ctx.stroke();
-
-  ctx.fillStyle = '#F5C2B0';
-  ctx.beginPath();
-  ctx.arc(figX, 0, 5.8, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.restore();
-}
-
-function drawSoccerPlayer(
-  ctx: CanvasRenderingContext2D,
-  entity: EntityState,
-  player: PlayerInfo | undefined,
-  isLocal: boolean,
-  localSoccerAim?: SoccerAimPreview | null
-): void {
-  const r = entity.radius ?? SOCCER_CONFIG.playerRadius;
-  const team: 0 | 1 =
-    entity.team !== undefined
-      ? entity.team
-      : player?.team !== undefined
-        ? player.team
-        : entity.x < ARENA_WIDTH / 2
-          ? 0
-          : 1;
-  const teamColor = team === 0 ? '#DC2626' : '#2563EB';
-
-  const useLocalAim = Boolean(isLocal && localSoccerAim?.active);
-  const aimPower = useLocalAim
-    ? (localSoccerAim?.power ?? 0)
-    : (entity.aimPower ?? 0);
-  const aimAngle = useLocalAim
-    ? (localSoccerAim?.angle ?? entity.angle)
-    : (entity.aimAngle ?? entity.angle);
-
-  if (aimPower > 0.04 && aimAngle !== undefined) {
-    drawSoccerAimGuide(ctx, entity.x, entity.y, r, aimAngle, aimPower, teamColor, team === 0);
-  }
-
-  ctx.save();
-  ctx.translate(entity.x, entity.y);
-
-  // Soft drop shadow
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
-  ctx.beginPath();
-  ctx.arc(3, 5, r, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Glossy beveled circular puck
-  const puckGrad = ctx.createRadialGradient(-r * 0.3, -r * 0.3, 2, 0, 0, r);
-  puckGrad.addColorStop(0, team === 0 ? '#F87171' : '#60A5FA');
-  puckGrad.addColorStop(0.55, teamColor);
-  puckGrad.addColorStop(1, team === 0 ? '#7F1D1D' : '#1E3A8A');
-
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.fillStyle = puckGrad;
-  ctx.fill();
-  ctx.strokeStyle = '#0F172A';
-  ctx.lineWidth = 2.4;
-  ctx.stroke();
-
-  // Crisp white jersey stripe ring
-  ctx.beginPath();
-  ctx.arc(0, 0, r * 0.72, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
-  ctx.lineWidth = 2.6;
-  ctx.stroke();
-
-  // Specular highlight
-  ctx.beginPath();
-  ctx.ellipse(-r * 0.25, -r * 0.28, r * 0.34, r * 0.2, -0.5, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.30)';
-  ctx.fill();
-
-  // Clean translucent directional arrow pointing along movement vector
-  const speed = Math.hypot(entity.vx, entity.vy);
-  const moveAngle = speed > 0.2 ? Math.atan2(entity.vy, entity.vx) : entity.angle;
-  ctx.save();
-  ctx.rotate(moveAngle);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
-  ctx.beginPath();
-  ctx.moveTo(r + 9, 0);
-  ctx.lineTo(r - 2, -6);
-  ctx.lineTo(r + 0.5, 0);
-  ctx.lineTo(r - 2, 6);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-
-  ctx.restore();
-
-  if (player?.name) {
-    drawNameTag(ctx, player.name, entity.x, entity.y - r - 15, isLocal, teamColor);
-  }
-}
-
-function drawPentagon(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  radius: number
-): void {
-  ctx.beginPath();
-  for (let i = 0; i < 5; i++) {
-    const a = -Math.PI / 2 + (i * Math.PI * 2) / 5;
-    const x = cx + Math.cos(a) * radius;
-    const y = cy + Math.sin(a) * radius;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-}
-
-function drawSoccerBall(
-  ctx: CanvasRenderingContext2D,
-  ball: EntityState,
-  dtSec: number
-): void {
-  const r = ball.radius ?? SOCCER_CONFIG.ballRadius;
-  const speed = Math.hypot(ball.vx, ball.vy);
-  soccerBallSpinAngle += speed * dtSec * 3.8;
-
-  ctx.save();
-  ctx.translate(ball.x, ball.y);
-
-  // Soft drop shadow
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
-  ctx.beginPath();
-  ctx.arc(3, 5, r * 0.98, 0, Math.PI * 2);
-  ctx.fill();
-
-  // White sphere base
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fill();
-  ctx.clip();
-
-  // Rotating black pentagon patches based on ball velocity
-  ctx.save();
-  ctx.rotate(soccerBallSpinAngle);
-  ctx.fillStyle = '#18181B';
-  ctx.strokeStyle = '#3F3F46';
-  ctx.lineWidth = 1.2;
-
-  drawPentagon(ctx, 0, 0, r * 0.4);
-  ctx.fill();
-
-  for (let i = 0; i < 5; i++) {
-    const a = (i * Math.PI * 2) / 5;
-    ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * r * 0.36, Math.sin(a) * r * 0.36);
-    ctx.lineTo(Math.cos(a) * r * 0.72, Math.sin(a) * r * 0.72);
-    ctx.stroke();
-
-    drawPentagon(ctx, Math.cos(a) * r * 0.94, Math.sin(a) * r * 0.94, r * 0.34);
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // Subtle 3D radial shading
-  const shade = ctx.createRadialGradient(-r * 0.32, -r * 0.32, r * 0.12, 0, 0, r);
-  shade.addColorStop(0, 'rgba(255, 255, 255, 0.45)');
-  shade.addColorStop(0.55, 'rgba(255, 255, 255, 0)');
-  shade.addColorStop(1, 'rgba(15, 23, 42, 0.38)');
-  ctx.fillStyle = shade;
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.restore();
-
-  ctx.strokeStyle = '#18181B';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.restore();
-}
-
-// ============================================================================
-// MODULE 2.3: CAR RACE VISUALS (STEERING FRONT WHEELS + BOOST FLAMES)
-// ============================================================================
-
-function computeCarLabelYOffsets(cars: EntityState[]): Map<string, number> {
-  const offsets = new Map<string, number>();
-  if (cars.length <= 1) return offsets;
-
-  const sorted = [...cars].sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id));
-  const placed: Array<{ x: number; y: number; labelY: number }> = [];
-
-  for (const car of sorted) {
-    const w = car.width ?? RACE_CONFIG.carWidth;
-    const h = car.height ?? RACE_CONFIG.carHeight;
-    const baseLabelY = car.y - Math.max(w, h) * 0.65 - 8;
-    let offset = 0;
-
-    // Stagger upward whenever another nearby car (<= 52px) has a colliding nameplate
-    let adjusted = true;
-    while (adjusted) {
-      adjusted = false;
-      const candidateY = baseLabelY + offset;
-      for (const other of placed) {
-        if (Math.hypot(car.x - other.x, car.y - other.y) <= 52 && Math.abs(candidateY - other.labelY) < 19) {
-          offset -= 18;
-          adjusted = true;
-          break;
-        }
-      }
-    }
-
-    offsets.set(car.id, offset);
-    placed.push({ x: car.x, y: car.y, labelY: baseLabelY + offset });
-  }
-
-  return offsets;
-}
-
-function drawRaceCar(
-  ctx: CanvasRenderingContext2D,
-  car: EntityState,
-  player: PlayerInfo | undefined,
-  isLocal: boolean,
-  dtSec: number,
-  nowMs: number,
-  totalLaps: number,
-  labelYOffset = 0
-): void {
-  const w = car.width ?? RACE_CONFIG.carWidth;
-  const h = car.height ?? RACE_CONFIG.carHeight;
-  const color = car.color ?? player?.color ?? '#DC2626';
-
-  const prevAngle = carPrevAngles.get(car.id) ?? car.angle;
-  carPrevAngles.set(car.id, car.angle);
-  const angleDelta = Math.atan2(Math.sin(car.angle - prevAngle), Math.cos(car.angle - prevAngle));
-  const wheelSteer = Math.max(-0.42, Math.min(0.42, (angleDelta / Math.max(0.008, dtSec)) * 0.08));
-
-  const prevBoost = carPrevBoostMap.get(car.id);
-  const currBoost = car.boostPct;
-  if (currBoost !== undefined) {
-    carPrevBoostMap.set(car.id, currBoost);
-  }
-
-  // Smooth 60 FPS flame decay timer so 30 Hz boostPct updates never flicker
-  let flameTimer = Math.max(0, (carBoostFlameTimers.get(car.id) ?? 0) - dtSec);
-  if (prevBoost !== undefined && currBoost !== undefined) {
-    if (prevBoost - currBoost > 0.01) {
-      flameTimer = 0.18;
-    } else if (currBoost >= 99 && prevBoost < 90) {
-      flameTimer = 0;
-    } else if (currBoost > prevBoost + 0.5) {
-      flameTimer = Math.min(flameTimer, 0.05);
-    }
-  }
-  carBoostFlameTimers.set(car.id, flameTimer);
-  const isBoosting = flameTimer > 0;
-
-  ctx.save();
-  ctx.translate(car.x, car.y);
-  ctx.rotate(car.angle);
-
-  // Drop shadow
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
-  drawRoundedRectPath(ctx, -w / 2 + 3, -h / 2 + 4, w, h, 5);
-  ctx.fill();
-
-  // Blue/orange twin exhaust flames when boosting
-  if (isBoosting) {
-    const flicker = 0.8 + 0.4 * Math.sin(nowMs * 0.09);
-    const flameLen = (13 + Math.random() * 7) * flicker;
-    for (const fy of [-h * 0.24, h * 0.24]) {
-      const grad = ctx.createLinearGradient(-w / 2, fy, -w / 2 - flameLen, fy);
-      grad.addColorStop(0, '#FFFFFF');
-      grad.addColorStop(0.35, '#38BDF8');
-      grad.addColorStop(0.75, '#FB923C');
-      grad.addColorStop(1, 'rgba(249, 115, 22, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.moveTo(-w / 2 + 1, fy - 3);
-      ctx.lineTo(-w / 2 - flameLen, fy);
-      ctx.lineTo(-w / 2 + 1, fy + 3);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
-
-  // Four black rubber wheels (front wheels visibly turn slightly with steering)
-  const tireW = 8.5;
-  const tireH = 4;
-  ctx.fillStyle = '#111827';
-  // Rear tires
-  for (const ty of [-h / 2 - 1.5, h / 2 - tireH + 1.5]) {
-    drawRoundedRectPath(ctx, -w * 0.34, ty, tireW, tireH, 1.5);
-    ctx.fill();
-  }
-  // Front tires (steered)
-  for (const ty of [-h / 2 + 0.5, h / 2 - 0.5]) {
-    ctx.save();
-    ctx.translate(w * 0.25, ty);
-    ctx.rotate(wheelSteer);
-    drawRoundedRectPath(ctx, -tireW / 2, -tireH / 2, tireW, tireH, 1.5);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // Aerodynamic metallic car body gradient
-  drawRoundedRectPath(ctx, -w / 2, -h / 2, w, h, 6);
-  const bodyGrad = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
-  bodyGrad.addColorStop(0, color);
-  bodyGrad.addColorStop(0.5, color);
-  bodyGrad.addColorStop(1, 'rgba(0, 0, 0, 0.3)');
-  ctx.fillStyle = bodyGrad;
-  ctx.fill();
-
-  ctx.strokeStyle = '#111827';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-
-  // Twin racing stripes down the hood
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-  ctx.fillRect(-w / 2 + 3, -3.2, w - 6, 1.8);
-  ctx.fillRect(-w / 2 + 3, 1.4, w - 6, 1.8);
-
-  // Dark tinted wrap-around windshield with white glass glare stripe
-  drawRoundedRectPath(ctx, -w * 0.16, -h * 0.34, w * 0.4, h * 0.68, 3);
-  ctx.fillStyle = '#0F172A';
-  ctx.fill();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-  ctx.fillRect(w * 0.06, -h * 0.26, 3.5, h * 0.52);
-
-  // Rear spoiler
-  drawRoundedRectPath(ctx, -w / 2 - 1, -h * 0.46, 4.5, h * 0.92, 1.5);
-  ctx.fillStyle = '#1E293B';
-  ctx.fill();
-
-  // Glowing yellow headlights
-  ctx.fillStyle = '#FEF08A';
-  for (const hy of [-h * 0.28, h * 0.28]) {
-    ctx.beginPath();
-    ctx.ellipse(w / 2 - 2, hy, 2.2, 2.6, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  ctx.restore();
-
-  const maxLaps = Math.max(1, totalLaps);
-  const lapNum = Math.min(maxLaps, Math.max(1, car.lap ?? 1));
-  const label = player?.name ? `${player.name} · L${lapNum}` : `L${lapNum}`;
-  drawNameTag(
-    ctx,
-    label,
-    car.x,
-    car.y - Math.max(w, h) * 0.65 - 8 + labelYOffset,
-    isLocal,
-    color
-  );
-}
-
-// ============================================================================
 // MAIN ARENA ENTRYPOINT
 // ============================================================================
 
@@ -2742,9 +1977,7 @@ export function drawArena(
   players: PlayerInfo[],
   particles: ParticleSystem,
   dtSec: number,
-  localSoccerAim?: SoccerAimPreview | null,
   skidMarks?: SkidMarkSystem,
-  goalFlashIntensity = 0,
   victoryDance?: VictoryDanceVisual,
   tankEmotes?: ReadonlyMap<string, ActiveTankEmoteVisual>
 ): void {
@@ -2752,123 +1985,69 @@ export function drawArena(
   const atlas = getAtlas(ctx);
 
   const tankMapId = (snapshot.mapId as TankMapId | undefined) ?? 'rocks';
-  const tankTheme: TankMapTheme | undefined =
-    snapshot.mode === 'tank'
-      ? (snapshot.tankMapState?.theme ?? TANK_MAPS[tankMapId]?.theme ?? 'desert')
-      : undefined;
+  const tankTheme: TankMapTheme =
+    snapshot.tankMapState?.theme ?? TANK_MAPS[tankMapId]?.theme ?? 'desert';
 
   ctx.save();
 
   // 0. Seamless world-space perimeter bleed filling full-viewport edges
-  atlas.drawBackdropBleed(ctx, snapshot.mode, ctx.canvas.width, ctx.canvas.height, tankTheme);
+  atlas.drawBackdropBleed(ctx, ctx.canvas.width, ctx.canvas.height, tankTheme);
 
   // 1. Cached textured floor from TextureAtlas
-  const soccerGoalSize: SoccerGoalSize = snapshot.soccerGoalSize ?? 'big';
-  if (snapshot.mode === 'tank') {
-    const floor = atlas.getTankFloorCanvas(tankMapId);
-    if (floor) ctx.drawImage(floor, 0, 0);
-  } else if (snapshot.mode === 'soccer') {
-    const floor = atlas.getSoccerFloorCanvas(soccerGoalSize);
-    if (floor) ctx.drawImage(floor, 0, 0);
-  } else {
-    const raceTrackId = (snapshot.mapId as RaceTrackId | undefined) ?? 'speedway';
-    const floor = atlas.getRaceFloorCanvas(raceTrackId);
-    if (floor) ctx.drawImage(floor, 0, 0);
-  }
+  const floor = atlas.getTankFloorCanvas(tankMapId);
+  if (floor) ctx.drawImage(floor, 0, 0);
 
   // 2. Partition entities
   const walls: EntityState[] = [];
-  const actors: EntityState[] = [];
-  const projectiles: EntityState[] = [];
+  const tanks: EntityState[] = [];
+  const bullets: EntityState[] = [];
 
   for (const entity of snapshot.entities) {
     if (entity.kind === 'wall') {
       walls.push(entity);
-    } else if (entity.kind === 'bullet' || entity.kind === 'ball') {
-      projectiles.push(entity);
-    } else if (entity.kind !== 'particle') {
-      actors.push(entity);
+    } else if (entity.kind === 'bullet') {
+      bullets.push(entity);
+    } else if (entity.kind === 'tank') {
+      tanks.push(entity);
     }
   }
 
-  // 3. Persistent scorch craters & drifting tire marks on ground layer
+  // 3. Persistent scorch craters on ground layer
   if (skidMarks) {
-    if (snapshot.mode === 'race' && snapshot.phase === 'playing') {
-      skidMarks.recordCars(actors, particles);
-    }
     skidMarks.draw(ctx);
   }
 
   // 3.5. Dynamic Tank shortcut gates (before tanks & bullets so tanks drive over open pads)
-  if (snapshot.mode === 'tank' && snapshot.tankMapState && snapshot.tankMapState.gates.length > 0) {
+  if (snapshot.tankMapState && snapshot.tankMapState.gates.length > 0) {
     drawShortcutGates(ctx, snapshot.tankMapState.gates, nowMs);
   }
 
-  // 4. Walls / bumpers (Tank visualObstacles are baked once into TextureAtlas.getTankFloorCanvas)
-  if (snapshot.mode === 'tank') {
-    const visualObstacles = TANK_MAPS[tankMapId]?.visualObstacles;
-    if (!visualObstacles || visualObstacles.length === 0) {
-      for (const wall of walls) {
-        drawBeveledWall(ctx, wall, atlas);
-      }
-    }
-    if (snapshot.tankMapState && snapshot.tankMapState.rotators.length > 0) {
-      drawRotators(ctx, snapshot.tankMapState.rotators, atlas, tankTheme ?? 'desert');
-    }
-  } else {
+  // 4. Walls (Tank visualObstacles are baked once into TextureAtlas.getTankFloorCanvas)
+  const visualObstacles = TANK_MAPS[tankMapId]?.visualObstacles;
+  if (!visualObstacles || visualObstacles.length === 0) {
     for (const wall of walls) {
-      if (snapshot.mode === 'soccer') {
-        drawCornerBumper(ctx, wall);
-      }
+      drawBeveledWall(ctx, wall, atlas);
     }
   }
-
-  // 5. Soccer goal nets (pulse on goal)
-  if (snapshot.mode === 'soccer') {
-    drawSoccerGoalsOverlay(ctx, goalFlashIntensity, soccerGoalSize);
+  if (snapshot.tankMapState && snapshot.tankMapState.rotators.length > 0) {
+    drawRotators(ctx, snapshot.tankMapState.rotators, atlas, tankTheme);
   }
 
-  // 6. Actors (tanks, soccer pucks, race cars)
-  const raceTotalLaps = snapshot.totalLaps ?? RACE_CONFIG.totalLaps;
-  const carLabelOffsets =
-    snapshot.mode === 'race'
-      ? computeCarLabelYOffsets(actors.filter((a) => a.kind === 'car'))
-      : null;
-
-  for (const actor of actors) {
-    const player = lookupPlayer(actor, players);
-    const local = isLocalEntity(actor, localPlayerId);
-
-    if (actor.kind === 'tank') {
-      const emoteVisual =
-        tankEmotes?.get(actor.ownerId ?? actor.id) ?? tankEmotes?.get(actor.id);
-      drawTank(ctx, actor, player, local, dtSec, victoryDance, emoteVisual);
-    } else if (actor.kind === 'soccer_player') {
-      drawSoccerPlayer(ctx, actor, player, local, localSoccerAim);
-    } else if (actor.kind === 'car') {
-      drawRaceCar(
-        ctx,
-        actor,
-        player,
-        local,
-        dtSec,
-        nowMs,
-        raceTotalLaps,
-        carLabelOffsets?.get(actor.id) ?? 0
-      );
-    }
+  // 5. Tanks
+  for (const tank of tanks) {
+    const player = lookupPlayer(tank, players);
+    const local = isLocalEntity(tank, localPlayerId);
+    const emoteVisual =
+      tankEmotes?.get(tank.ownerId ?? tank.id) ?? tankEmotes?.get(tank.id);
+    drawTank(ctx, tank, player, local, dtSec, victoryDance, emoteVisual);
   }
 
-  // 7. Bullets & ball
-  for (const item of projectiles) {
-    if (item.kind === 'bullet') {
-      drawBullet(ctx, item);
-    } else if (item.kind === 'ball') {
-      drawSoccerBall(ctx, item, dtSec);
-    }
+  // 6. Bullets
+  for (const bullet of bullets) {
+    drawBullet(ctx, bullet);
   }
 
-  // 8. Particle bursts on top
+  // 7. Particle bursts on top
   particles.updateAndDraw(ctx, dtSec);
 
   ctx.restore();

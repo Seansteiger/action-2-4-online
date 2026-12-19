@@ -8,8 +8,6 @@ import {
   MIN_PLAYERS,
   PLAYER_COLOR_NAMES,
   PLAYER_COLORS,
-  RACE_HANDLING_CONFIG,
-  RACE_TRACKS,
   sanitizeTankCustomization,
   TANK_DEFAULT_SPEED,
   TANK_DRIFT_CONFIG,
@@ -17,15 +15,15 @@ import {
   TANK_MAX_STAGE_QUEUE,
   TANK_SPEED_OPTIONS,
   TEAM_COLORS,
-  type GameModeId,
-  type RaceHandlingPreset,
-  type RaceTrackId,
+  TEAM_NAMES,
+  type PlayerSlot,
   type RoomState,
-  type SoccerGoalSize,
   type TankCustomization,
   type TankDriftPreset,
   type TankMapId,
   type TankStageMode,
+  type TankTeamFormat,
+  type TeamId,
 } from '@action24/shared';
 import { socketClient } from '../network/SocketClient';
 import type { VoiceUiState } from '../network/VoiceChatManager';
@@ -44,11 +42,10 @@ export interface LobbyScreenProps {
   error: string | null;
   onClearError: () => void;
   onOpenSettings: () => void;
+  onOpenCustomizeControls?: () => void;
   onLeaveRoom?: () => void;
   voiceState?: VoiceUiState;
-  onJoinVoice?: () => void;
-  onLeaveVoice?: () => void;
-  onToggleVoiceMute?: () => void;
+  onToggleMic?: () => void;
   onClearVoiceError?: () => void;
 }
 
@@ -60,24 +57,30 @@ const TANK_RELOAD_OPTIONS: ReadonlyArray<{ value: 2000 | 4000 | 5000; label: str
   { value: 4000, label: '4.0s Classic' },
   { value: 5000, label: '5.0s Slow' },
 ];
-const RACE_TRACK_IDS: readonly RaceTrackId[] = [
-  'speedway',
-  'canyon_hairpin',
-  'technical_gp',
-  'serpent_circuit',
-];
-const RACE_HANDLING_IDS: readonly RaceHandlingPreset[] = ['formula', 'balanced', 'rally'];
 const TANK_DRIFT_IDS: readonly TankDriftPreset[] = ['tight', 'classic', 'drift'];
 const SCORE_LIMIT_OPTIONS: readonly number[] = [5, 7];
-const SOCCER_GOAL_SIZE_OPTIONS: ReadonlyArray<{ value: SoccerGoalSize; label: string }> = [
-  { value: 'big', label: 'Big' },
-  { value: 'small', label: 'Small' },
-];
-const RACE_LAP_OPTIONS: readonly number[] = [3, 5];
 const TANK_SPEED_PILL_OPTIONS = TANK_SPEED_OPTIONS.map((v) => ({
   value: v,
   label: `${v.toFixed(v % 1 === 0 ? 1 : (v * 4) % 2 === 0 ? 1 : 2)}x`,
 }));
+
+const TEAM_BADGE_CLASSES: Record<TeamId, string> = {
+  0: 'bg-red-500/15 border-red-400/35 text-red-200',
+  1: 'bg-blue-500/15 border-blue-400/35 text-blue-200',
+  2: 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200',
+};
+
+const TEAM_PILL_ACTIVE_CLASSES: Record<TeamId, string> = {
+  0: 'bg-red-500/25 border-red-400/50 text-red-100',
+  1: 'bg-blue-500/25 border-blue-400/50 text-blue-100',
+  2: 'bg-emerald-500/25 border-emerald-400/50 text-emerald-100',
+};
+
+const TEAM_SHORT_LABELS: Record<TeamId, string> = {
+  0: 'R',
+  1: 'B',
+  2: 'G',
+};
 
 function getInitialName(): string {
   try {
@@ -161,60 +164,61 @@ function ActionEmblem({ className }: { className?: string }): JSX.Element {
       className={className}
     >
       <rect x="4" y="4" width="112" height="112" rx="24" fill="#22201D" stroke="#3A3631" strokeWidth="2.5" />
-      <rect x="10" y="10" width="100" height="100" rx="18" fill="#B45309" />
+      <rect x="12" y="12" width="96" height="96" rx="18" fill="#181715" stroke="#2C2925" strokeWidth="1.5" />
 
-      <line x1="60" y1="14" x2="60" y2="106" stroke="#181715" strokeOpacity="0.22" strokeWidth="1.5" />
-      <line x1="14" y1="60" x2="106" y2="60" stroke="#181715" strokeOpacity="0.22" strokeWidth="1.5" />
+      {/* Subtle tactical crosshair hairlines */}
+      <line x1="60" y1="18" x2="60" y2="30" stroke="#3A3631" strokeWidth="2" strokeLinecap="round" />
+      <line x1="60" y1="90" x2="60" y2="102" stroke="#3A3631" strokeWidth="2" strokeLinecap="round" />
+      <line x1="18" y1="60" x2="30" y2="60" stroke="#3A3631" strokeWidth="2" strokeLinecap="round" />
+      <line x1="90" y1="60" x2="102" y2="60" stroke="#3A3631" strokeWidth="2" strokeLinecap="round" />
 
-      {/* Top-Left: Yellow top-down tank */}
-      <g transform="translate(35 35) rotate(32)">
-        <rect x="-15" y="-12" width="30" height="5" rx="2" fill="#292524" />
-        <rect x="-15" y="7" width="30" height="5" rx="2" fill="#292524" />
-        <rect x="-13" y="-9" width="26" height="18" rx="4" fill="#FACC15" stroke="#713F12" strokeWidth="1.5" />
-        <rect x="4" y="-2.5" width="17" height="5" rx="2" fill="#EAB308" stroke="#713F12" strokeWidth="1.2" />
-        <circle cx="-1" cy="0" r="7" fill="#FEF08A" stroke="#713F12" strokeWidth="1.5" />
+      {/* Angled top-down Tank silhouette */}
+      <g transform="translate(56 62) rotate(-28)">
+        {/* Left & Right Treads */}
+        <rect x="-28" y="-23" width="56" height="9" rx="3" fill="#2C2925" stroke="#3A3631" strokeWidth="1.5" />
+        <rect x="-28" y="14" width="56" height="9" rx="3" fill="#2C2925" stroke="#3A3631" strokeWidth="1.5" />
+        {/* Tread cleats */}
+        <line x1="-18" y1="-23" x2="-18" y2="-14" stroke="#181715" strokeWidth="2" />
+        <line x1="-6" y1="-23" x2="-6" y2="-14" stroke="#181715" strokeWidth="2" />
+        <line x1="6" y1="-23" x2="6" y2="-14" stroke="#181715" strokeWidth="2" />
+        <line x1="18" y1="-23" x2="18" y2="-14" stroke="#181715" strokeWidth="2" />
+        <line x1="-18" y1="14" x2="-18" y2="23" stroke="#181715" strokeWidth="2" />
+        <line x1="-6" y1="14" x2="-6" y2="23" stroke="#181715" strokeWidth="2" />
+        <line x1="6" y1="14" x2="6" y2="23" stroke="#181715" strokeWidth="2" />
+        <line x1="18" y1="14" x2="18" y2="23" stroke="#181715" strokeWidth="2" />
+
+        {/* Armored Hull */}
+        <rect x="-24" y="-16" width="48" height="32" rx="6" fill="#292524" stroke="#575049" strokeWidth="2" />
+        <rect x="-18" y="-10" width="32" height="20" rx="3" fill="#1E1C1A" />
+
+        {/* Amber Gun Barrel & Muzzle */}
+        <rect x="6" y="-4" width="34" height="8" rx="2.5" fill="#D97706" stroke="#181715" strokeWidth="1.5" />
+        <rect x="35" y="-5" width="7" height="10" rx="2" fill="#F59E0B" stroke="#181715" strokeWidth="1.5" />
+
+        {/* Turret Dome */}
+        <circle cx="-2" cy="0" r="13.5" fill="#D97706" stroke="#181715" strokeWidth="2" />
+        <circle cx="-4" cy="0" r="6" fill="#B45309" stroke="#181715" strokeWidth="1.5" />
       </g>
+    </svg>
+  );
+}
 
-      {/* Top-Right: Black & white soccer ball */}
-      <g transform="translate(85 35)">
-        <circle cx="0" cy="0" r="15" fill="#F5F5F4" stroke="#181715" strokeWidth="2" />
-        <polygon points="0,-6 5.8,-1.8 3.6,5 -3.6,5 -5.8,-1.8" fill="#181715" />
-        <path
-          d="M0,-6 V-14.5 M5.8,-1.8 L14,-4.5 M3.6,5 L9,12 M-3.6,5 L-9,12 M-5.8,-1.8 L-14,-4.5"
-          stroke="#181715"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-        />
-      </g>
-
-      {/* Bottom-Left: Red top-down car */}
-      <g transform="translate(35 85) rotate(-32)">
-        <rect x="-13" y="-11" width="7" height="4" rx="1.5" fill="#181715" />
-        <rect x="6" y="-11" width="7" height="4" rx="1.5" fill="#181715" />
-        <rect x="-13" y="7" width="7" height="4" rx="1.5" fill="#181715" />
-        <rect x="6" y="7" width="7" height="4" rx="1.5" fill="#181715" />
-        <rect x="-16" y="-8" width="32" height="16" rx="6" fill="#DC2626" stroke="#450A0A" strokeWidth="1.5" />
-        <rect x="-15" y="-1.8" width="30" height="3.6" rx="1" fill="#F5F5F4" fillOpacity="0.9" />
-        <rect x="-5" y="-5.5" width="12" height="11" rx="3" fill="#292524" />
-        <rect x="-2" y="-4" width="6" height="8" rx="1.5" fill="#B91C1C" />
-      </g>
-
-      {/* Bottom-Right: Crisp 2-4 badge */}
-      <g transform="translate(85 85)">
-        <rect x="-19" y="-13" width="38" height="26" rx="7" fill="#181715" fillOpacity="0.55" />
-        <text
-          x="0"
-          y="6.5"
-          textAnchor="middle"
-          fill="#F5F5F4"
-          fontSize="19"
-          fontWeight="900"
-          fontFamily="ui-sans-serif, system-ui, sans-serif"
-          letterSpacing="-0.5"
-        >
-          2-4
-        </text>
-      </g>
+function ControlsIcon({ className }: { className?: string }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <rect x="2" y="6" width="20" height="12" rx="4" />
+      <path d="M6 12h4M8 10v4" />
+      <circle cx="15.5" cy="11" r="1" fill="currentColor" stroke="none" />
+      <circle cx="17.5" cy="13" r="1" fill="currentColor" stroke="none" />
     </svg>
   );
 }
@@ -280,7 +284,7 @@ function MicOffIcon({ className }: { className?: string }): JSX.Element {
   );
 }
 
-function LeaveVoiceIcon({ className }: { className?: string }): JSX.Element {
+function LockIcon({ className }: { className?: string }): JSX.Element {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -292,8 +296,26 @@ function LeaveVoiceIcon({ className }: { className?: string }): JSX.Element {
       aria-hidden="true"
       className={className}
     >
-      <path d="M18 6 6 18" />
-      <path d="m6 6 12 12" />
+      <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+    </svg>
+  );
+}
+
+function UnlockIcon({ className }: { className?: string }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+      <path d="M7 11V7a5 5 0 0 1 9.9-1" />
     </svg>
   );
 }
@@ -466,6 +488,7 @@ function YourTankCard({
   disabled = false,
   onSelectColor,
   onOpenCustomizer,
+  onOpenControlsCustomizer,
 }: {
   color: string;
   customization: TankCustomization;
@@ -474,6 +497,7 @@ function YourTankCard({
   disabled?: boolean;
   onSelectColor: (hex: string) => void;
   onOpenCustomizer: () => void;
+  onOpenControlsCustomizer?: () => void;
 }): JSX.Element {
   const colorLocked = Boolean(colorLockedReason);
   const colorName = colorLocked ? 'Team Color' : (PLAYER_COLOR_NAMES[color] ?? color);
@@ -489,13 +513,15 @@ function YourTankCard({
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-[#3A3631] bg-[#181715]/85 p-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-[#A8A29E]">Your Tank</span>
-        <button
-          type="button"
-          onClick={onOpenCustomizer}
-          className="inline-flex items-center gap-1.5 rounded-[9px] border border-[#D97706]/60 bg-[#D97706]/15 px-2.5 py-1 text-xs font-bold text-[#F59E0B] transition-[transform,background-color,border-color,color] duration-150 hover:border-[#D97706] hover:bg-[#D97706] hover:text-[#181715] active:scale-[0.97] cursor-pointer"
-        >
-          <span>Customize Tank</span>
-        </button>
+        {!onOpenControlsCustomizer && (
+          <button
+            type="button"
+            onClick={onOpenCustomizer}
+            className="inline-flex items-center gap-1.5 rounded-[9px] border border-[#D97706]/60 bg-[#D97706]/15 px-2.5 py-1 text-xs font-bold text-[#F59E0B] transition-[transform,background-color,border-color,color] duration-150 hover:border-[#D97706] hover:bg-[#D97706] hover:text-[#181715] active:scale-[0.97] cursor-pointer"
+          >
+            <span>Customize Tank</span>
+          </button>
+        )}
       </div>
 
       <div className="flex items-center gap-3">
@@ -596,6 +622,26 @@ function YourTankCard({
         <p className="text-[11px] font-medium text-amber-300/90">
           {colorLockedReason}
         </p>
+      )}
+
+      {onOpenControlsCustomizer && (
+        <div className="grid grid-cols-2 gap-2 border-t border-[#3A3631]/80 pt-2.5">
+          <button
+            type="button"
+            onClick={onOpenCustomizer}
+            className="inline-flex items-center justify-center gap-1.5 rounded-[9px] border border-[#D97706]/60 bg-[#D97706]/15 px-2.5 py-2 text-xs font-bold text-[#F59E0B] transition-[transform,background-color,border-color,color] duration-150 hover:border-[#D97706] hover:bg-[#D97706] hover:text-[#181715] active:scale-[0.97] cursor-pointer"
+          >
+            <span>Customize Tank</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenControlsCustomizer}
+            className="inline-flex items-center justify-center gap-1.5 rounded-[9px] border border-[#3A3631] bg-[#22201D] px-2.5 py-2 text-xs font-bold text-[#F5F5F4] transition-[transform,background-color,border-color,color] duration-150 hover:border-[#D97706]/60 hover:bg-[#2C2925] active:scale-[0.97] cursor-pointer"
+          >
+            <ControlsIcon className="h-3.5 w-3.5 text-[#D97706]" />
+            <span>Customize Controls</span>
+          </button>
+        </div>
       )}
     </div>
   );
@@ -927,11 +973,10 @@ export function LobbyScreen({
   error,
   onClearError,
   onOpenSettings,
+  onOpenCustomizeControls,
   onLeaveRoom,
   voiceState,
-  onJoinVoice,
-  onLeaveVoice,
-  onToggleVoiceMute,
+  onToggleMic,
   onClearVoiceError,
 }: LobbyScreenProps): JSX.Element {
   const [name, setName] = useState<string>(getInitialName);
@@ -1039,24 +1084,41 @@ export function LobbyScreen({
             paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
           }}
         >
-          <header className="mx-auto flex w-full max-w-md items-center justify-between">
+          <header className="mx-auto flex w-full max-w-md items-center justify-between gap-2">
             <ConnectionStatus connected={connected} pingMs={pingMs} />
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#3A3631] bg-[#22201D] px-3 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer"
-            >
-              <SettingsIcon className="h-3.5 w-3.5 text-[#A8A29E]" />
-              <span>Settings</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {onOpenCustomizeControls && (
+                <button
+                  type="button"
+                  onClick={onOpenCustomizeControls}
+                  className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#3A3631] bg-[#22201D] px-3 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color,border-color] duration-150 hover:border-[#D97706]/60 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer"
+                >
+                  <ControlsIcon className="h-3.5 w-3.5 text-[#D97706]" />
+                  <span>Controls</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#3A3631] bg-[#22201D] px-3 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer"
+              >
+                <SettingsIcon className="h-3.5 w-3.5 text-[#A8A29E]" />
+                <span>Settings</span>
+              </button>
+            </div>
           </header>
 
           <main className="mx-auto my-auto flex w-full max-w-md flex-col gap-5 py-6 [@media(max-height:500px)]:gap-3 [@media(max-height:500px)]:py-3">
             <div className="flex flex-col items-center gap-3 text-center [@media(max-height:500px)]:gap-1.5">
               <ActionEmblem className="h-20 w-20 [@media(max-height:500px)]:h-14 [@media(max-height:500px)]:w-14" />
-              <h1 className="text-3xl font-black tracking-tight text-[#F5F5F4] sm:text-4xl">
-                Action <span className="text-[#D97706] tabular-nums">2-4</span>
-              </h1>
+              <div className="flex flex-col items-center gap-0.5">
+                <h1 className="text-3xl font-black tracking-tight text-[#F5F5F4] sm:text-4xl">
+                  Tank <span className="text-[#D97706]">Action</span>
+                </h1>
+                <span className="text-xs font-semibold tracking-wider text-[#A8A29E] uppercase">
+                  Multiplayer Tank Arena
+                </span>
+              </div>
             </div>
 
             <ErrorBanner error={error} onClearError={onClearError} />
@@ -1085,6 +1147,7 @@ export function LobbyScreen({
                 customization={tankCustomization}
                 onSelectColor={handleColorSave}
                 onOpenCustomizer={() => setCustomizerOpen(true)}
+                onOpenControlsCustomizer={onOpenCustomizeControls}
               />
 
               <button
@@ -1154,19 +1217,30 @@ export function LobbyScreen({
   const isHost = localPlayerId !== null && room.hostId === localPlayerId;
   const localPlayer = room.players.find((p) => p.id === localPlayerId) ?? null;
   const inviteUrl = `${window.location.origin}/?room=${room.code}`;
-  const slots: Array<0 | 1 | 2 | 3> = [0, 1, 2, 3];
+  const slots: PlayerSlot[] = Array.from({ length: MAX_PLAYERS }, (_, i) => i as PlayerSlot);
   const canStart = connected && room.players.length >= MIN_PLAYERS;
-  const isTankTeamMode = room.mode === 'tank' && settings.tankTeamMode;
-  const isSoccerMode = room.mode === 'soccer';
-  const showTeamBadges = isSoccerMode || isTankTeamMode;
+  const tankFormat: TankTeamFormat =
+    settings.tankFormat ?? (settings.tankTeamMode ? '2v2' : 'ffa');
+  const isTankTeamMode = tankFormat !== 'ffa';
+  const isTriTeam = tankFormat === '2v2v2';
+  const showTeamBadges = isTankTeamMode;
+  const teamOptions: TeamId[] = isTriTeam ? [0, 1, 2] : [0, 1];
+  const redCount = room.players.filter((p) => p.team === 0).length;
+  const blueCount = room.players.filter((p) => p.team === 1).length;
+  const greenCount = room.players.filter((p) => p.team === 2).length;
+  const teamCap = tankFormat === '3v3' ? 3 : 2;
+  const localSpeaking = Boolean(
+    localPlayerId &&
+      voiceState?.joined &&
+      !voiceState.micMuted &&
+      voiceState.speakingIds.includes(localPlayerId)
+  );
   const colorLockedReason = isTankTeamMode
-    ? 'Primary color uses Team Red/Blue in 2v2 — chassis, turret & trim still show!'
-    : isSoccerMode
-      ? 'Primary color uses Team Red/Blue in Soccer — chassis, turret & trim still show!'
-      : undefined;
+    ? 'Tank colors match your team in 2v2 / 3v3 / 2v2v2.'
+    : undefined;
   const activeTankColor =
-    (isTankTeamMode || isSoccerMode) && localPlayer
-      ? (TEAM_COLORS[localPlayer.team] ?? TEAM_COLORS[0])
+    isTankTeamMode && localPlayer
+      ? TEAM_COLORS[localPlayer.team % TEAM_COLORS.length]
       : (localPlayer?.color ?? selectedColor);
   const activeTankCustomization = localPlayer?.tankCustomization
     ? sanitizeTankCustomization(localPlayer.tankCustomization)
@@ -1180,12 +1254,6 @@ export function LobbyScreen({
   const stageQueue: TankMapId[] = settings.tankStageQueue?.length
     ? settings.tankStageQueue
     : [settings.tankMap];
-
-  const modeTabs: ReadonlyArray<{ id: GameModeId; label: string }> = [
-    { id: 'tank', label: 'Tank' },
-    { id: 'soccer', label: 'Soccer' },
-    { id: 'race', label: 'Race' },
-  ];
 
   const handleCopyText = async (text: string): Promise<void> => {
     try {
@@ -1261,58 +1329,67 @@ export function LobbyScreen({
           <div className="flex items-center gap-2 sm:gap-3">
             <ConnectionStatus connected={connected} pingMs={pingMs} />
 
-            {voiceState?.supported && (
-              !voiceState.joined ? (
-                <button
-                  type="button"
-                  disabled={voiceState.connecting}
-                  onClick={onJoinVoice}
-                  className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#3A3631] bg-[#22201D] px-3 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
-                >
-                  <MicIcon className="h-3.5 w-3.5 text-[#A8A29E]" />
-                  <span>{voiceState.connecting ? 'Joining' : 'Voice'}</span>
-                </button>
-              ) : (
-                <div className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={onToggleVoiceMute}
-                    aria-label={voiceState.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-                    className={`inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] cursor-pointer ${
-                      voiceState.micMuted
-                        ? 'border-red-800/70 bg-red-950/60 text-red-200 hover:bg-red-900/60'
-                        : 'border-[#3A3631] bg-[#2C2925] text-[#F5F5F4] hover:bg-[#3A3631]'
-                    }`}
-                  >
-                    {voiceState.micMuted ? (
-                      <MicOffIcon className="h-3.5 w-3.5 text-red-300" />
-                    ) : (
-                      <MicIcon
-                        className={`h-3.5 w-3.5 ${
-                          localPlayerId && voiceState.speakingIds.includes(localPlayerId)
-                            ? 'text-emerald-400'
-                            : 'text-[#F5F5F4]'
-                        }`}
-                      />
-                    )}
-                    <span>{voiceState.micMuted ? 'Muted' : 'Mic On'}</span>
-                    {!voiceState.micMuted &&
-                      localPlayerId &&
-                      voiceState.speakingIds.includes(localPlayerId) && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                      )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onLeaveVoice}
-                    aria-label="Leave voice chat"
-                    title="Leave voice"
-                    className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-[10px] border border-[#3A3631] bg-[#22201D] text-[#A8A29E] transition-[transform,background-color,color] duration-150 hover:bg-[#2C2925] hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer"
-                  >
-                    <LeaveVoiceIcon className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )
+            {voiceState?.supported && onToggleMic && (
+              <button
+                type="button"
+                disabled={voiceState.connecting && !voiceState.joined}
+                onClick={onToggleMic}
+                aria-label={
+                  !voiceState.joined
+                    ? 'Join voice chat'
+                    : voiceState.micMuted
+                      ? 'Unmute microphone'
+                      : 'Mute microphone'
+                }
+                title={
+                  !voiceState.joined
+                    ? 'Tap to talk'
+                    : voiceState.micMuted
+                      ? 'Tap to unmute'
+                      : 'Tap to mute'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-semibold transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer ${
+                  !voiceState.joined
+                    ? 'border-[#3A3631] bg-[#22201D] text-[#F5F5F4] hover:bg-[#2C2925]'
+                    : voiceState.micMuted
+                      ? 'border-red-800/70 bg-red-950/60 text-red-200 hover:bg-red-900/60'
+                      : 'border-emerald-700/60 bg-emerald-950/50 text-emerald-200 hover:bg-emerald-900/55'
+                }`}
+              >
+                {!voiceState.joined ? (
+                  <>
+                    <MicIcon className="h-3.5 w-3.5 text-[#A8A29E]" />
+                    <span>{voiceState.connecting ? 'Mic…' : 'Mic'}</span>
+                  </>
+                ) : voiceState.micMuted ? (
+                  <>
+                    <MicOffIcon className="h-3.5 w-3.5 text-red-300" />
+                    <span>Muted</span>
+                  </>
+                ) : (
+                  <>
+                    <MicIcon className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>Mic On</span>
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        localSpeaking ? 'bg-emerald-300' : 'bg-emerald-400/75'
+                      }`}
+                    />
+                  </>
+                )}
+              </button>
+            )}
+
+            {onOpenCustomizeControls && (
+              <button
+                type="button"
+                onClick={onOpenCustomizeControls}
+                className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#3A3631] bg-[#22201D] px-3 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color,border-color] duration-150 hover:border-[#D97706]/60 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer"
+              >
+                <ControlsIcon className="h-3.5 w-3.5 text-[#D97706]" />
+                <span>Controls</span>
+              </button>
             )}
 
             <button
@@ -1386,8 +1463,32 @@ export function LobbyScreen({
           {/* Players Roster */}
           <section className="flex flex-col justify-between rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]">
             <div>
-              <div className="flex items-center justify-between pb-3">
-                <h2 className="text-sm font-bold text-[#F5F5F4]">Players</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-bold text-[#F5F5F4]">Players</h2>
+                  {showTeamBadges && (
+                    <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#A8A29E] tabular-nums">
+                      <span className="inline-flex items-center gap-1 text-red-300">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#DC2626]" />
+                        Red {redCount}/{teamCap}
+                      </span>
+                      <span className="text-[#575049]">·</span>
+                      <span className="inline-flex items-center gap-1 text-blue-300">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#2563EB]" />
+                        Blue {blueCount}/{teamCap}
+                      </span>
+                      {isTriTeam && (
+                        <>
+                          <span className="text-[#575049]">·</span>
+                          <span className="inline-flex items-center gap-1 text-emerald-300">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A]" />
+                            Green {greenCount}/{teamCap}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                  )}
+                </div>
                 <span className="font-mono text-xs font-semibold text-[#A8A29E] tabular-nums">
                   {room.players.length}/{MAX_PLAYERS}
                 </span>
@@ -1396,13 +1497,13 @@ export function LobbyScreen({
               <div className="divide-y divide-[#3A3631] border-t border-[#3A3631]">
                 {slots.map((slot) => {
                   const player = room.players.find((p) => p.slot === slot);
-                  const color = player?.color ?? PLAYER_COLORS[slot];
+                  const color = player?.color ?? PLAYER_COLORS[slot % PLAYER_COLORS.length];
 
                   if (!player) {
                     return (
                       <div
                         key={slot}
-                        className="flex items-center justify-between py-2.5"
+                        className="flex items-center justify-between py-2"
                       >
                         <div className="flex items-center gap-2.5">
                           <span
@@ -1418,9 +1519,11 @@ export function LobbyScreen({
                   const isPlayerHost = player.id === room.hostId;
                   const isLocal = player.id === localPlayerId;
                   const isReady = player.ready || isPlayerHost || Boolean(player.isBot);
+                  const canPickTeam =
+                    showTeamBadges && (isHost || (isLocal && !player.teamLocked));
                   const displayColor =
-                    room.mode === 'tank' && settings.tankTeamMode
-                      ? (TEAM_COLORS[player.team] ?? TEAM_COLORS[0])
+                    isTankTeamMode
+                      ? TEAM_COLORS[player.team % TEAM_COLORS.length]
                       : player.color;
                   const voicePeer = voiceState?.peers.find((p) => p.playerId === player.id);
                   const inVoice = isLocal
@@ -1437,21 +1540,14 @@ export function LobbyScreen({
                   return (
                     <div
                       key={player.id}
-                      className="flex items-center justify-between gap-2 py-2.5"
+                      className="flex items-center justify-between gap-2 py-2"
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        {room.mode === 'tank' ? (
-                          <TankIcon
-                            color={displayColor}
-                            customization={player.tankCustomization}
-                            className="h-5 w-7 shrink-0"
-                          />
-                        ) : (
-                          <span
-                            className="h-3 w-3 shrink-0 rounded-full"
-                            style={{ backgroundColor: color }}
-                          />
-                        )}
+                      <div className="flex min-w-0 items-center gap-2">
+                        <TankIcon
+                          color={displayColor}
+                          customization={player.tankCustomization}
+                          className="h-5 w-7 shrink-0"
+                        />
                         <span className="truncate text-sm font-semibold text-[#F5F5F4]">
                           {player.name}
                         </span>
@@ -1468,14 +1564,88 @@ export function LobbyScreen({
                             Bot
                           </span>
                         )}
-                        {showTeamBadges && (
-                          <span className="text-[11px] font-semibold text-[#A8A29E]">
-                            {player.team === 0 ? 'Red' : 'Blue'}
-                          </span>
-                        )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {showTeamBadges && (
+                          <div className="flex items-center gap-1">
+                            {canPickTeam ? (
+                              <div
+                                role="group"
+                                aria-label={`Team for ${player.name}`}
+                                className="inline-flex items-center gap-0.5 rounded-[7px] border border-[#3A3631] bg-[#181715] p-0.5 tabular-nums"
+                              >
+                                {teamOptions.map((teamId) => {
+                                  const isSelected = player.team === teamId;
+                                  return (
+                                    <button
+                                      key={teamId}
+                                      type="button"
+                                      disabled={!connected || isSelected}
+                                      aria-pressed={isSelected}
+                                      title={`${TEAM_NAMES[teamId]} team`}
+                                      onClick={() => socketClient.switchTeam(player.id, teamId)}
+                                      className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-[5px] border px-1.5 text-[11px] font-bold tabular-nums transition-[transform,background-color,border-color,color] duration-150 ${
+                                        isSelected
+                                          ? `${TEAM_PILL_ACTIVE_CLASSES[teamId]} cursor-default`
+                                          : 'border-[#3A3631] bg-[#2C2925] text-[#A8A29E] hover:text-[#F5F5F4] cursor-pointer active:scale-[0.96]'
+                                      } ${!connected ? 'cursor-not-allowed opacity-50' : ''}`}
+                                    >
+                                      {TEAM_SHORT_LABELS[teamId]}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1">
+                                <span
+                                  className={`rounded-[6px] border px-1.5 py-0.5 text-[11px] font-semibold opacity-90 ${TEAM_BADGE_CLASSES[player.team]}`}
+                                >
+                                  {TEAM_NAMES[player.team] ?? 'Red'}
+                                </span>
+                                {player.teamLocked && (
+                                  <span
+                                    role="img"
+                                    aria-label="Team locked by host"
+                                    title="Team locked by host"
+                                    className="inline-flex items-center text-[#F59E0B]"
+                                  >
+                                    <LockIcon className="h-3.5 w-3.5" />
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {isHost && player.id !== localPlayerId && (
+                              <button
+                                type="button"
+                                disabled={!connected}
+                                onClick={() => socketClient.toggleTeamLock(player.id)}
+                                aria-label={
+                                  player.teamLocked
+                                    ? `Unlock ${player.name} team`
+                                    : `Lock ${player.name} to team`
+                                }
+                                title={
+                                  player.teamLocked
+                                    ? 'Unlock player team'
+                                    : 'Lock player to team'
+                                }
+                                className={`inline-flex h-6 w-6 items-center justify-center rounded-[7px] border transition-[transform,background-color,border-color,color] duration-150 active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer ${
+                                  player.teamLocked
+                                    ? 'border-[#D97706]/50 bg-[#D97706]/20 text-[#F59E0B]'
+                                    : 'border-[#3A3631] bg-[#2C2925] text-[#A8A29E] hover:text-[#F5F5F4]'
+                                }`}
+                              >
+                                {player.teamLocked ? (
+                                  <LockIcon className="h-3.5 w-3.5" />
+                                ) : (
+                                  <UnlockIcon className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        )}
                         {inVoice && (
                           isVoiceMuted ? (
                             <MicOffIcon className="h-3.5 w-3.5 text-red-300/80" />
@@ -1511,6 +1681,17 @@ export function LobbyScreen({
                         ) : (
                           <span className="text-xs text-[#A8A29E]">Waiting</span>
                         )}
+                        {isHost && player.id !== localPlayerId && (
+                          <button
+                            type="button"
+                            onClick={() => socketClient.kickPlayer(player.id)}
+                            aria-label={`Remove ${player.name}`}
+                            title="Remove"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-[7px] border border-transparent text-sm leading-none text-[#A8A29E] transition-[transform,background-color,border-color,color] duration-150 hover:border-red-800/60 hover:bg-red-950/55 hover:text-red-200 active:scale-[0.98] cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1534,193 +1715,107 @@ export function LobbyScreen({
             </div>
 
             {isHost && room.players.length < MAX_PLAYERS && (
-              <div className="border-t border-[#3A3631] pt-3">
+              <div className="flex items-center gap-2 border-t border-[#3A3631] pt-3">
                 <button
                   type="button"
                   disabled={!connected}
                   onClick={() => socketClient.addBot()}
-                  className="w-full rounded-[10px] border border-[#3A3631] bg-[#2C2925] px-3.5 py-2 text-xs font-bold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#3A3631] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                  className="flex-1 rounded-[10px] border border-[#3A3631] bg-[#2C2925] px-3.5 py-2 text-xs font-bold text-[#F5F5F4] transition-[transform,background-color] duration-150 hover:bg-[#3A3631] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
                 >
                   + Add Bot
                 </button>
+                {(tankFormat === '3v3' || tankFormat === '2v2v2') && (
+                  <button
+                    type="button"
+                    disabled={!connected}
+                    onClick={() => {
+                      const needed = MAX_PLAYERS - room.players.length;
+                      for (let i = 0; i < needed; i++) {
+                        socketClient.addBot();
+                      }
+                    }}
+                    className="shrink-0 rounded-[10px] border border-[#D97706]/50 bg-[#D97706]/15 px-3.5 py-2 text-xs font-bold text-[#F59E0B] transition-[transform,background-color,border-color,color] duration-150 hover:border-[#D97706] hover:bg-[#D97706] hover:text-[#181715] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                  >
+                    {tankFormat === '2v2v2' ? 'Fill 2v2v2' : 'Fill 3v3'}
+                  </button>
+                )}
               </div>
             )}
           </section>
 
-          {/* Game Mode & Match Options */}
+          {/* Tank Match Options */}
           <section className="flex flex-col gap-3.5 rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]">
-            <div className="grid grid-cols-3 gap-1 rounded-[12px] border border-[#3A3631] bg-[#181715] p-1">
-              {modeTabs.map((tab) => {
-                const selected = room.mode === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    disabled={!isHost}
-                    onClick={() => {
-                      if (isHost && !selected) {
-                        socketClient.selectMode(tab.id);
-                      }
-                    }}
-                    className={`rounded-[8px] py-2 text-xs font-bold transition-[transform,background-color,color] duration-150 sm:text-sm ${
-                      selected
-                        ? 'bg-[#D97706] text-[#181715]'
-                        : 'text-[#A8A29E] hover:text-[#F5F5F4]'
-                    } ${
-                      isHost
-                        ? 'cursor-pointer active:scale-[0.98]'
-                        : 'cursor-default opacity-90'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
+            <div className="flex flex-col gap-3 divide-y divide-[#3A3631]">
+              <TankStageSelector
+                stageMode={stageMode}
+                tankMap={settings.tankMap}
+                stageQueue={stageQueue}
+                winScore={settings.tankWinScore}
+                isHost={isHost}
+                editingRoundIndex={editingRoundIndex}
+                onChangeEditingRoundIndex={setEditingRoundIndex}
+              />
 
-            {room.mode === 'tank' && (
-              <div className="flex flex-col gap-3 divide-y divide-[#3A3631]">
-                <TankStageSelector
-                  stageMode={stageMode}
-                  tankMap={settings.tankMap}
-                  stageQueue={stageQueue}
-                  winScore={settings.tankWinScore}
+              <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-3">
+                <SettingPillGroup
+                  label="Mode"
+                  options={[
+                    { value: 'ffa' as TankTeamFormat, label: 'Battle Royale' },
+                    { value: '2v2' as TankTeamFormat, label: '2v2' },
+                    { value: '3v3' as TankTeamFormat, label: '3v3' },
+                    { value: '2v2v2' as TankTeamFormat, label: '2v2v2' },
+                  ]}
+                  selectedValue={tankFormat}
                   isHost={isHost}
-                  editingRoundIndex={editingRoundIndex}
-                  onChangeEditingRoundIndex={setEditingRoundIndex}
+                  onSelect={(val) =>
+                    socketClient.updateSettings({
+                      tankFormat: val,
+                      tankTeamMode: val !== 'ffa',
+                    })
+                  }
                 />
 
-                <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-3">
-                  <SettingPillGroup
-                    label="Teams"
-                    options={[
-                      { value: false, label: 'Free-for-All' },
-                      { value: true, label: '2v2 Teams' },
-                    ]}
-                    selectedValue={settings.tankTeamMode}
-                    isHost={isHost}
-                    onSelect={(tankTeamMode) => socketClient.updateSettings({ tankTeamMode })}
-                  />
-
-                  <SettingPillGroup
-                    label="Win Score"
-                    options={SCORE_LIMIT_OPTIONS.map((score) => ({
-                      value: score,
-                      label: `${score}`,
-                    }))}
-                    selectedValue={settings.tankWinScore}
-                    isHost={isHost}
-                    onSelect={(tankWinScore) => socketClient.updateSettings({ tankWinScore })}
-                  />
-
-                  <SettingPillGroup
-                    label="Reload"
-                    options={TANK_RELOAD_OPTIONS}
-                    selectedValue={settings.tankReloadMs}
-                    isHost={isHost}
-                    onSelect={(tankReloadMs) => socketClient.updateSettings({ tankReloadMs })}
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
-                  <SettingPillGroup
-                    label="Speed (Tanks & Bullets)"
-                    options={TANK_SPEED_PILL_OPTIONS}
-                    selectedValue={settings.tankSpeed ?? TANK_DEFAULT_SPEED}
-                    isHost={isHost}
-                    onSelect={(tankSpeed) => socketClient.updateSettings({ tankSpeed })}
-                  />
-
-                  <SettingPillGroup
-                    label="Drift"
-                    options={TANK_DRIFT_IDS.map((id) => ({
-                      value: id,
-                      label: TANK_DRIFT_CONFIG[id].label,
-                    }))}
-                    selectedValue={settings.tankDrift ?? 'classic'}
-                    isHost={isHost}
-                    onSelect={(tankDrift) => socketClient.updateSettings({ tankDrift })}
-                  />
-                </div>
-              </div>
-            )}
-
-            {room.mode === 'soccer' && (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <SettingPillGroup
                   label="Win Score"
                   options={SCORE_LIMIT_OPTIONS.map((score) => ({
                     value: score,
-                    label: `${score} Goals`,
+                    label: `${score}`,
                   }))}
-                  selectedValue={settings.soccerWinScore}
+                  selectedValue={settings.tankWinScore}
                   isHost={isHost}
-                  onSelect={(soccerWinScore) => socketClient.updateSettings({ soccerWinScore })}
+                  onSelect={(tankWinScore) => socketClient.updateSettings({ tankWinScore })}
                 />
 
                 <SettingPillGroup
-                  label="Goals"
-                  options={SOCCER_GOAL_SIZE_OPTIONS}
-                  selectedValue={settings.soccerGoalSize ?? 'big'}
+                  label="Reload"
+                  options={TANK_RELOAD_OPTIONS}
+                  selectedValue={settings.tankReloadMs}
                   isHost={isHost}
-                  onSelect={(soccerGoalSize) => socketClient.updateSettings({ soccerGoalSize })}
+                  onSelect={(tankReloadMs) => socketClient.updateSettings({ tankReloadMs })}
                 />
-
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-semibold text-[#A8A29E]">Teams</span>
-                  <div className="flex items-center gap-2.5 py-1 text-xs font-semibold text-[#F5F5F4]">
-                    <span className="flex items-center gap-1.5">
-                      <span className="h-2 w-2 rounded-full bg-[#DC2626]" />
-                      Red
-                    </span>
-                    <span className="text-[#A8A29E]">vs</span>
-                    <span className="flex items-center gap-1.5">
-                      <span className="h-2 w-2 rounded-full bg-[#2563EB]" />
-                      Blue
-                    </span>
-                  </div>
-                </div>
               </div>
-            )}
 
-            {room.mode === 'race' && (
-              <div className="flex flex-col gap-3 divide-y divide-[#3A3631]">
+              <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
                 <SettingPillGroup
-                  label="Track"
-                  options={RACE_TRACK_IDS.map((id) => ({
+                  label="Speed (Tanks & Bullets)"
+                  options={TANK_SPEED_PILL_OPTIONS}
+                  selectedValue={settings.tankSpeed ?? TANK_DEFAULT_SPEED}
+                  isHost={isHost}
+                  onSelect={(tankSpeed) => socketClient.updateSettings({ tankSpeed })}
+                />
+
+                <SettingPillGroup
+                  label="Drift"
+                  options={TANK_DRIFT_IDS.map((id) => ({
                     value: id,
-                    label: RACE_TRACKS[id].name,
+                    label: TANK_DRIFT_CONFIG[id].label,
                   }))}
-                  selectedValue={settings.raceTrack}
+                  selectedValue={settings.tankDrift ?? 'classic'}
                   isHost={isHost}
-                  onSelect={(raceTrack) => socketClient.updateSettings({ raceTrack })}
+                  onSelect={(tankDrift) => socketClient.updateSettings({ tankDrift })}
                 />
-
-                <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
-                  <SettingPillGroup
-                    label="Handling"
-                    options={RACE_HANDLING_IDS.map((id) => ({
-                      value: id,
-                      label: RACE_HANDLING_CONFIG[id].label,
-                    }))}
-                    selectedValue={settings.raceHandling}
-                    isHost={isHost}
-                    onSelect={(raceHandling) => socketClient.updateSettings({ raceHandling })}
-                  />
-
-                  <SettingPillGroup
-                    label="Laps"
-                    options={RACE_LAP_OPTIONS.map((laps) => ({
-                      value: laps,
-                      label: `${laps} Laps`,
-                    }))}
-                    selectedValue={settings.raceTotalLaps}
-                    isHost={isHost}
-                    onSelect={(raceTotalLaps) => socketClient.updateSettings({ raceTotalLaps })}
-                  />
-                </div>
               </div>
-            )}
+            </div>
           </section>
         </div>
 
