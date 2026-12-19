@@ -52,7 +52,7 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
- * Manages low-latency 2-6 player WebRTC mesh voice chat with deterministic
+ * Manages low-latency 2-10 player WebRTC mesh voice chat with deterministic
  * glare-free signaling, echo cancellation, mute control, and speaking detection.
  */
 export class VoiceChatManager {
@@ -141,6 +141,7 @@ export class VoiceChatManager {
 
   async toggleMic(): Promise<void> {
     this.unlockAudioPlayback();
+    this.unlockAudioForGesture();
     if (!this.state.joined && !this.state.connecting) {
       await this.join();
     } else if (this.state.joined) {
@@ -161,6 +162,7 @@ export class VoiceChatManager {
     const epoch = ++this.joinEpoch;
     this.queuedSignalsWhileConnecting.length = 0;
     this.updateState({ connecting: true, error: null });
+    this.unlockAudioForGesture();
 
     let stream: MediaStream;
     try {
@@ -636,6 +638,13 @@ export class VoiceChatManager {
       void this.audioCtx.resume().catch(() => {});
     }
     return this.audioCtx;
+  }
+
+  private unlockAudioForGesture(): void {
+    this.ensureAudioContext();
+    for (const audio of this.remoteAudioElements.values()) {
+      void audio.play().catch(() => {});
+    }
   }
 
   private createStreamAnalyser(stream: MediaStream): StreamAnalyser | null {

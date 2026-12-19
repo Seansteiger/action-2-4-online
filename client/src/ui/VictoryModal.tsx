@@ -32,19 +32,23 @@ export function VictoryModal({
   onLeaveRoom,
 }: VictoryModalProps): JSX.Element {
   const settings = room.settings ?? DEFAULT_ROOM_SETTINGS;
+  const mode = snapshot?.mode ?? room.mode;
   const isHost = localPlayerId !== null && room.hostId === localPlayerId;
   const tankWinScore =
     snapshot?.winScore ?? settings.tankWinScore ?? TANK_CONFIG.defaultWinScore;
   const tankFormat = snapshot?.tankFormat ?? settings.tankFormat;
-  const showTeamScores = Boolean(
-    snapshot?.teamMode ??
-      (settings.tankTeamMode ||
-        tankFormat === '2v2' ||
-        tankFormat === '3v3' ||
-        tankFormat === '2v2v2')
-  );
+  const showTeamScores =
+    mode === 'tank' &&
+    Boolean(
+      snapshot?.teamMode ??
+        (settings.tankTeamMode ||
+          tankFormat === '2v2' ||
+          tankFormat === '3v3' ||
+          tankFormat === '2v2v2')
+    );
   const isTriTeam =
-    tankFormat === '2v2v2' || (snapshot?.teamScores?.length ?? 0) === 3;
+    showTeamScores &&
+    (tankFormat === '2v2v2' || (snapshot?.teamScores?.length ?? 0) === 3);
 
   const entries = room.players
     .map((player) => {
@@ -78,7 +82,10 @@ export function VictoryModal({
   const winnerText = snapshot?.winnerText || fallbackWinnerText;
   const isCompact = entries.length > 4;
 
-  const formatScoreLabel = (score: number): string => `${score} / ${tankWinScore}`;
+  const formatScoreLabel = (score: number): string =>
+    mode === 'royale'
+      ? `${score} ${score === 1 ? 'kill' : 'kills'}`
+      : `${score} / ${tankWinScore}`;
 
   return (
     <div className="animate-victory-backdrop fixed inset-0 z-50 flex items-center justify-center bg-[#181715]/60 p-4 backdrop-blur-[3px]">

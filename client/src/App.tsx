@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   TEAM_COLORS,
   type ChatMessage,
+  type GameModeId,
   type GameSnapshot,
   type RoomPhase,
   type RoomState,
@@ -24,6 +25,7 @@ import { useIsPortraitMobile } from './utils/displayMode';
 export default function App() {
   const [room, setRoom] = useState<RoomState | null>(null);
   const [snapshot, setSnapshot] = useState<GameSnapshot | null>(null);
+  const [spectatorTargetId, setSpectatorTargetId] = useState<string | null>(null);
   const [connected, setConnected] = useState<boolean>(socketClient.getConnected());
   const [pingMs, setPingMs] = useState<number | null>(socketClient.getPingMs());
   const [localPlayerId, setLocalPlayerId] = useState<string | null>(
@@ -38,7 +40,10 @@ export default function App() {
   const [canSkipVictory, setCanSkipVictory] = useState<boolean>(false);
   const [voiceState, setVoiceState] = useState<VoiceUiState>(() => voiceChatManager.getState());
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [lobbyChatMessages, setLobbyChatMessages] = useState<ChatMessage[]>([]);
   const chatTimersRef = useRef<Map<string, number>>(new Map());
+  const roomPhaseRef = useRef<RoomPhase>('lobby');
+  const roomCodeRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<RoomPhase | undefined>(undefined);
   const isPortraitMobile = useIsPortraitMobile();
 
@@ -64,6 +69,11 @@ export default function App() {
 
     const unsubRoom = socketClient.onRoomState((nextRoom) => {
       setRoom(nextRoom);
+      if (roomCodeRef.current !== nextRoom.code) {
+        roomCodeRef.current = nextRoom.code;
+        setLobbyChatMessages([]);
+      }
+      roomPhaseRef.current = nextRoom.phase;
       setLocalPlayerId(socketClient.getSocketId());
       setError(null);
       if (nextRoom.phase === 'lobby') {
@@ -77,8 +87,11 @@ export default function App() {
       voiceChatManager.leave();
       clearChatMessages();
       setRoom(null);
+      roomCodeRef.current = null;
+      roomPhaseRef.current = 'lobby';
       setSnapshot(null);
       setError(null);
+      setLobbyChatMessages([]);
       setIsSettingsOpen(false);
       setIsCustomizingControls(false);
       setShowVictoryModal(false);
@@ -103,6 +116,9 @@ export default function App() {
       clearChatMessages();
       socketClient.clearSnapshots();
       setRoom(null);
+      roomCodeRef.current = null;
+      roomPhaseRef.current = 'lobby';
+      setLobbyChatMessages([]);
       setSnapshot(null);
       setIsSettingsOpen(false);
       setIsCustomizingControls(false);
@@ -114,6 +130,10 @@ export default function App() {
     const unsubVoice = voiceChatManager.subscribe(setVoiceState);
 
     const unsubChat = socketClient.onChat((msg) => {
+      if (roomPhaseRef.current === 'lobby') {
+        setLobbyChatMessages((prev) => [...prev.filter((item) => item.id !== msg.id), msg].slice(-40));
+        return;
+      }
       setChatMessages((prev) => [...prev.filter((item) => item.id !== msg.id).slice(-3), msg]);
       const existingTimer = chatTimersRef.current.get(msg.id);
       if (existingTimer !== undefined) {
@@ -151,6 +171,7 @@ export default function App() {
     };
   }, [clearChatMessages]);
 
+  const activeMode: GameModeId = snapshot?.mode ?? room?.mode ?? 'tank';
   const activePhase: RoomPhase =
     !room || room.phase === 'lobby'
       ? (room?.phase ?? 'lobby')
@@ -191,8 +212,8 @@ export default function App() {
   }, [activePhase]);
 
   useEffect(() => {
-    inputManager.setMode('tank');
-  }, []);
+    inputManager.setMode(activeMode);
+  }, [activeMode]);
 
   useEffect(() => {
     const phase = room?.phase;
@@ -254,8 +275,11 @@ export default function App() {
     inputManager.stop();
     voiceChatManager.leave();
     clearChatMessages();
+    setLobbyChatMessages([]);
     socketClient.leaveRoom();
     setRoom(null);
+    roomCodeRef.current = null;
+    roomPhaseRef.current = 'lobby';
     setSnapshot(null);
     setError(null);
     setIsSettingsOpen(false);
@@ -319,6 +343,8 @@ export default function App() {
           voiceState={voiceState}
           onToggleMic={handleToggleMic}
           onClearVoiceError={handleClearVoiceError}
+          chatMessages={lobbyChatMessages}
+          onSendChat={handleSendChat}
         />
 
         <SettingsModal
@@ -339,7 +365,7 @@ export default function App() {
 
         {isCustomizingControls && (
           <MobileControls
-            mode="tank"
+            mode={activeMode}
             previewMode={true}
             isCustomizing={true}
             paused={showLandscapeGate}
@@ -359,8 +385,9 @@ export default function App() {
 
   const localPlayer = room.players.find((p) => p.id === localPlayerId) ?? null;
   const isTeamColor = Boolean(
-    room.settings.tankTeamMode ||
-      (room.settings.tankFormat && room.settings.tankFormat !== 'ffa')
+    activeMode === 'tank' &&
+      (room.settings.tankTeamMode ||
+        (room.settings.tankFormat && room.settings.tankFormat !== 'ffa'))
   );
   const playerColor = localPlayer
     ? isTeamColor
@@ -390,12 +417,14 @@ export default function App() {
         players={room.players}
         localPlayerId={localPlayerId}
         onSnapshotUpdate={handleCanvasSnapshotUpdate}
+        onSpectatorTargetChange={setSpectatorTargetId}
       />
 
       <HudOverlay
         room={room}
         snapshot={snapshot}
         localPlayerId={localPlayerId}
+        spectatorTargetId={spectatorTargetId}
         pingMs={pingMs}
         onOpenSettings={handleOpenSettings}
         onLeaveRoom={handleLeaveRoom}
@@ -413,13 +442,15 @@ export default function App() {
 
       {activePhase !== 'gameover' && !isSpectatingTank && (
         <MobileControls
-          mode="tank"
+          mode={activeMode}
           playerColor={playerColor}
           reloadPct={localReloadPct}
           forceShow={showTouchControls}
           isCustomizing={isCustomizingControls}
           paused={showLandscapeGate}
           canEmote={canEmote}
+          activeGadget={activeMode === 'royale' ? (localTankEntity?.gadget ?? null) : null}
+          fireDisabled={activeMode === 'tank' && Boolean(snapshot?.roundBanner)}
           onTriggerEmote={handleTriggerEmote}
           onCloseCustomize={handleCloseCustomizeControls}
         />

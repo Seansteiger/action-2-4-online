@@ -29,12 +29,17 @@ function translateAndClampTank(
   tank: Matter.Body,
   dx: number,
   dy: number,
-  tankRadius: number
+  tankRadius: number,
+  worldBounds: { width: number; height: number; border: number } = {
+    width: ARENA_WIDTH,
+    height: ARENA_HEIGHT,
+    border: ARENA_BORDER,
+  }
 ): void {
-  const minX = ARENA_BORDER + tankRadius;
-  const maxX = ARENA_WIDTH - ARENA_BORDER - tankRadius;
-  const minY = ARENA_BORDER + tankRadius;
-  const maxY = ARENA_HEIGHT - ARENA_BORDER - tankRadius;
+  const minX = worldBounds.border + tankRadius;
+  const maxX = worldBounds.width - worldBounds.border - tankRadius;
+  const minY = worldBounds.border + tankRadius;
+  const maxY = worldBounds.height - worldBounds.border - tankRadius;
   const clampedX = Math.max(minX, Math.min(maxX, tank.position.x + dx));
   const clampedY = Math.max(minY, Math.min(maxY, tank.position.y + dy));
   Matter.Body.translate(tank, {
@@ -128,7 +133,12 @@ export class RotatingObstacleController {
   }
 
   /** Advance rotation and gently sweep any overlapping tanks cleanly out of the bars. */
-  step(dtSec: number, tankBodies: ReadonlyArray<Matter.Body>, tankRadius: number): void {
+  step(
+    dtSec: number,
+    tankBodies: ReadonlyArray<Matter.Body>,
+    tankRadius: number,
+    worldBounds?: { width: number; height: number; border: number }
+  ): void {
     for (const item of this.items) {
       const deltaAngle = item.def.angularSpeed * dtSec;
       item.angle = ((item.angle + deltaAngle) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
@@ -155,7 +165,8 @@ export class RotatingObstacleController {
                 tank,
                 hit.nx * (hit.pen + 0.6),
                 hit.ny * (hit.pen + 0.6),
-                tankRadius
+                tankRadius,
+                worldBounds
               );
               const rx = tank.position.x - item.def.pivot.x;
               const ry = tank.position.y - item.def.pivot.y;
@@ -243,7 +254,12 @@ export class ShortcutGateController {
     }
   }
 
-  step(dtMs: number, tankBodies: ReadonlyArray<Matter.Body>, tankRadius: number): void {
+  step(
+    dtMs: number,
+    tankBodies: ReadonlyArray<Matter.Body>,
+    tankRadius: number,
+    worldBounds?: { width: number; height: number; border: number }
+  ): void {
     if (this.gates.length === 0) return;
 
     let anyActive = false;
@@ -279,7 +295,8 @@ export class ShortcutGateController {
               tank,
               hit.nx * (hit.pen + 6),
               hit.ny * (hit.pen + 6),
-              tankRadius
+              tankRadius,
+              worldBounds
             );
           }
         }

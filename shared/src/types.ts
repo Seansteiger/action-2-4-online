@@ -8,7 +8,7 @@ import type {
   TeamId,
 } from './constants.js';
 
-export type GameModeId = 'tank';
+export type GameModeId = 'tank' | 'royale';
 
 export type RoomPhase = 'lobby' | 'countdown' | 'playing' | 'gameover';
 
@@ -25,9 +25,10 @@ export interface PlayerInput {
   action: boolean;
   desiredAngle?: number;
   fireAngle?: number;
+  gadget?: boolean;
 }
 
-export type PlayerSlot = 0 | 1 | 2 | 3 | 4 | 5;
+export type PlayerSlot = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
 export interface PlayerInfo {
   id: string;
@@ -47,7 +48,13 @@ export type EntityKind =
   | 'tank'
   | 'bullet'
   | 'wall'
-  | 'particle';
+  | 'particle'
+  | 'crate'
+  | 'barrel'
+  | 'pickup'
+  | 'mine'
+  | 'decoy'
+  | 'bush';
 
 export interface Vec2 {
   x: number;
@@ -85,6 +92,18 @@ export interface EntityState {
   trail?: Vec2[];
   lastInputSeq?: number;
   tankCustomization?: TankCustomization;
+  hasShield?: boolean;
+  hasSniper?: boolean;
+  hasSuperRicochet?: boolean;
+  gadget?: RoyaleGadgetKind | null;
+  overheatPct?: number;
+  empSlowPct?: number;
+  overdrivePct?: number;
+  inBush?: boolean;
+  spotted?: boolean;
+  sniperAimLocked?: boolean;
+  bulletKind?: 'normal' | 'sniper' | 'ricochet';
+  rangePctRemaining?: number;
 }
 
 export type GameEventType =
@@ -94,7 +113,14 @@ export type GameEventType =
   | 'bounce'
   | 'countdown'
   | 'win'
-  | 'roundEnd';
+  | 'roundEnd'
+  | 'emp'
+  | 'barrel'
+  | 'pickup'
+  | 'decoy'
+  | 'sniper'
+  | 'shield_break'
+  | 'crate_break';
 
 export interface GameEvent {
   type: GameEventType;
@@ -130,6 +156,111 @@ export interface RotatorRuntimeState {
   localPolygons: Vec2[][];
 }
 
+export type RoyalePickupKind =
+  | 'sniper'
+  | 'emp_mine'
+  | 'decoy_flare'
+  | 'shield'
+  | 'ricochet'
+  | 'overdrive';
+
+export type RoyaleGadgetKind = 'emp_mine' | 'decoy_flare';
+
+export interface RoyaleZoneState {
+  currentX: number;
+  currentY: number;
+  currentRadius: number;
+  nextX: number;
+  nextY: number;
+  nextRadius: number;
+  phase: number;
+  shrinking: boolean;
+  phaseTimeLeftSec: number;
+}
+
+export interface RoyaleCrateState {
+  id: string;
+  x: number;
+  y: number;
+  size: number;
+  angle: number;
+}
+
+export interface RoyaleBarrelState {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  fusePct: number;
+}
+
+export interface RoyalePickupState {
+  id: string;
+  kind: RoyalePickupKind;
+  x: number;
+  y: number;
+  isSupplyDrop?: boolean;
+}
+
+export interface RoyaleMineState {
+  id: string;
+  ownerId: string;
+  x: number;
+  y: number;
+  armed: boolean;
+  armPct: number;
+}
+
+export interface RoyaleDecoyState {
+  id: string;
+  x: number;
+  y: number;
+  lifePct: number;
+}
+
+export interface RoyaleSupplyTelegraph {
+  id: string;
+  x: number;
+  y: number;
+  progress: number;
+}
+
+export interface RoyaleRadarPing {
+  id: string;
+  x: number;
+  y: number;
+  kind: 'shot' | 'sniper' | 'decoy' | 'pulse' | 'supply';
+  ttlMs: number;
+  maxTtlMs: number;
+  ownerId?: string;
+}
+
+export interface RoyaleKillFeedItem {
+  id: string;
+  text: string;
+  accentColor: string;
+  timestamp: number;
+}
+
+export interface RoyaleRuntimeState {
+  worldWidth: number;
+  worldHeight: number;
+  aliveCount: number;
+  totalPlayers: number;
+  killLeaderId: string | null;
+  zone: RoyaleZoneState;
+  rotators: RotatorRuntimeState[];
+  gates: GateRuntimeState[];
+  crates: RoyaleCrateState[];
+  barrels: RoyaleBarrelState[];
+  pickups: RoyalePickupState[];
+  mines: RoyaleMineState[];
+  decoys: RoyaleDecoyState[];
+  supplyTelegraphs: RoyaleSupplyTelegraph[];
+  radarPings: RoyaleRadarPing[];
+  killFeed: RoyaleKillFeedItem[];
+}
+
 export interface TankMapRuntimeState {
   mapId: TankMapId;
   theme: TankMapTheme;
@@ -159,6 +290,7 @@ export interface GameSnapshot {
   reloadDurationMs?: number;
   tankSpeed?: number;
   tankDrift?: TankDriftPreset;
+  royaleState?: RoyaleRuntimeState;
   teamMode?: boolean;
   tankFormat?: TankTeamFormat;
   events: GameEvent[];

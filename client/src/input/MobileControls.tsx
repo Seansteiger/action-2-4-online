@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { type GameModeId, PLAYER_COLORS, type TankEmoteId } from '@action24/shared';
+import { type GameModeId, PLAYER_COLORS, type RoyaleGadgetKind, type TankEmoteId } from '@action24/shared';
 import { inputManager } from './InputManager';
 import { EmoteIcon, TANK_EMOTE_BY_ID, TANK_EMOTE_LIST } from './emoteMeta';
 import {
@@ -59,6 +59,8 @@ export interface MobileControlsProps {
   isCustomizing?: boolean;
   previewMode?: boolean;
   paused?: boolean;
+  fireDisabled?: boolean;
+  activeGadget?: RoyaleGadgetKind | null;
   canEmote?: boolean;
   onTriggerEmote?: (emote: TankEmoteId) => void;
   onCloseCustomize?: () => void;
@@ -614,13 +616,15 @@ function hitTestVerticalPair(
 }
 
 export function MobileControls({
-  mode: _mode,
+  mode,
   playerColor = PLAYER_COLORS[0],
   reloadPct = 1,
   forceShow = false,
   isCustomizing = false,
   previewMode = false,
   paused = false,
+  fireDisabled = false,
+  activeGadget = null,
   canEmote = false,
   onTriggerEmote,
   onCloseCustomize,
@@ -646,6 +650,7 @@ export function MobileControls({
   const [rotateDir, setRotateDir] = useState<HorizontalPairState>({ left: false, right: false });
   const [driveDir, setDriveDir] = useState<VerticalPairState>({ forward: false, back: false });
   const [tankFire, setTankFire] = useState<boolean>(false);
+  const [gadgetPressed, setGadgetPressed] = useState<boolean>(false);
 
   // Analog stick active state
   const [stickOffset, setStickOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -695,8 +700,9 @@ export function MobileControls({
   const customizing = isCustomizing || previewMode;
   const showTankClusters = isTouchDevice || forceShow || customizing;
   const showEmoteClusters =
-    customizing ||
-    (Boolean(canEmote) && (layout.showEmoteMenuButton || layout.quickEmotes.length > 0));
+    (mode === 'tank' || mode === 'royale') &&
+    (customizing ||
+      (Boolean(canEmote) && (layout.showEmoteMenuButton || layout.quickEmotes.length > 0)));
 
   useEffect(() => {
     setIsTouchDevice(detectTouchDevice());
@@ -874,17 +880,32 @@ export function MobileControls({
     setDpadDir({ up: false, down: false, left: false, right: false });
     setReversePressed(false);
     setQuickTurnPressed(false);
+    setGadgetPressed(false);
 
     inputManager.setAnalogStick(0, 0, layout.stickSteering, layout.stickDeadzone);
     inputManager.setTankTurn(0);
     inputManager.setTankThrottle(0);
     inputManager.setVirtualReverse(false);
     inputManager.setVirtualAction(false);
+    inputManager.setVirtualGadget(false);
   }, [layout.stickSteering, layout.stickDeadzone]);
 
   useEffect(() => {
     clearAllInputs();
   }, [layout.scheme, customizing, paused, clearAllInputs]);
+
+  useEffect(() => {
+    if (!activeGadget || customizing || paused) {
+      setGadgetPressed(false);
+      inputManager.setVirtualGadget(false);
+    }
+  }, [activeGadget, customizing, paused]);
+
+  useEffect(() => {
+    if (!fireDisabled) return;
+    setTankFire(false);
+    inputManager.setVirtualAction(false);
+  }, [fireDisabled]);
 
   useEffect(() => {
     const handleWindowBlur = () => {
@@ -1224,14 +1245,26 @@ export function MobileControls({
   // --- Action & Extra Button Callbacks ---
   const handleFireChange = useCallback(
     (active: boolean) => {
-      if (customizing || paused) return;
+      if (active && (customizing || paused || fireDisabled)) return;
       setTankFire(active);
       inputManager.setVirtualAction(active);
       if (active) {
         triggerControlHaptic(layout.haptics, 12);
       }
     },
-    [customizing, paused, layout.haptics]
+    [customizing, paused, fireDisabled, layout.haptics]
+  );
+
+  const handleGadgetChange = useCallback(
+    (active: boolean) => {
+      if (active && (!activeGadget || customizing || paused)) return;
+      setGadgetPressed(active);
+      inputManager.setVirtualGadget(active);
+      if (active) {
+        triggerControlHaptic(layout.haptics, 12);
+      }
+    },
+    [activeGadget, customizing, paused, layout.haptics]
   );
 
   const handleReverseChange = useCallback(
@@ -2436,13 +2469,17 @@ export function MobileControls({
               ariaLabel="Fire Cannon"
               pressed={tankFire}
               onPressChange={handleFireChange}
-              disabled={customizing || paused}
+              disabled={customizing || paused || fireDisabled}
               accentColor={playerColor}
               styleTokens={tokens}
               variant="shoot"
               shape="circle"
               className={`w-[84px] h-[84px] sm:w-[92px] sm:h-[92px] transition-opacity duration-150 ${
-                isReloaded ? 'opacity-100' : 'opacity-85'
+                fireDisabled && !customizing
+                  ? 'opacity-45'
+                  : isReloaded
+                    ? 'opacity-100'
+                    : 'opacity-85'
               }`}
             >
               <svg
@@ -2498,6 +2535,20 @@ export function MobileControls({
                 {isReloaded ? 'FIRE' : `${Math.round(clampedReload * 100)}%`}
               </span>
             </TouchActionButton>
+            {mode === 'royale' && activeGadget && (
+              <TouchActionButton
+                ariaLabel={activeGadget === 'emp_mine' ? 'Deploy EMP mine' : 'Launch decoy flare'}
+                pressed={gadgetPressed}
+                onPressChange={handleGadgetChange}
+                disabled={customizing || paused}
+                accentColor="#22D3EE"
+                styleTokens={tokens}
+                shape="circle"
+                className="mt-1 h-12 w-12 self-end border border-cyan-300/70 bg-cyan-950/85 text-[9px] font-black tracking-wide text-cyan-100"
+              >
+                {activeGadget === 'emp_mine' ? 'EMP' : 'DECOY'}
+              </TouchActionButton>
+            )}
           </div>
 
           {/* EXTRA 1: 180° QUICK TURN BUTTON */}

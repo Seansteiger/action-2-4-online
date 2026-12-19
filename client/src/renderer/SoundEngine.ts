@@ -74,7 +74,7 @@ export class SoundEngine {
   }
 
   public updateEngineHum(mode: GameModeId, active: boolean, speedNorm: number): void {
-    if (!active || this.muted || mode !== 'tank') {
+    if (!active || this.muted || (mode !== 'tank' && mode !== 'royale')) {
       this.silenceEngineHum();
       return;
     }
@@ -182,7 +182,52 @@ export class SoundEngine {
       case 'win':
         this.playWin(ctx, this.compressor, t);
         break;
+      case 'sniper':
+        this.playBattleEventSound(ctx, t, 1900, 320, 0.16, 0.42, 'sawtooth');
+        break;
+      case 'emp':
+        this.playBattleEventSound(ctx, t, 1200, 130, 0.32, 0.32, 'sawtooth');
+        break;
+      case 'barrel':
+        this.playBattleEventSound(ctx, t, 110, 42, 0.42, 0.62, 'sine');
+        break;
+      case 'pickup':
+        this.playBellChime(ctx, this.compressor, t, [659.25, 880, 1318.5], 0.08);
+        break;
+      case 'decoy':
+        this.playBattleEventSound(ctx, t, 460, 110, 0.18, 0.28, 'triangle');
+        break;
+      case 'shield_break':
+        this.playBellChime(ctx, this.compressor, t, [1174.66, 880, 587.33], 0.12);
+        break;
+      case 'crate_break':
+        this.playBattleEventSound(ctx, t, 520, 90, 0.13, 0.26, 'square');
+        break;
     }
+  }
+
+  private playBattleEventSound(
+    ctx: AudioContext,
+    t: number,
+    startHz: number,
+    endHz: number,
+    duration: number,
+    level: number,
+    type: OscillatorType
+  ): void {
+    if (!this.compressor) return;
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(startHz * this.randPitch(), t);
+    oscillator.frequency.exponentialRampToValueAtTime(Math.max(20, endHz), t + duration);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(level, t + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+    oscillator.connect(gain);
+    gain.connect(this.compressor);
+    oscillator.start(t);
+    oscillator.stop(t + duration + 0.01);
   }
 
   private randPitch(): number {

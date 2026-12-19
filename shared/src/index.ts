@@ -1,5 +1,6 @@
 export * from './constants.js';
 export * from './maps.js';
+export * from './royaleMap.js';
 export * from './types.js';
 
 export function lerpAngle(a: number, b: number, t: number): number {

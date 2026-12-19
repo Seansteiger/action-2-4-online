@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_ROOM_SETTINGS,
   TANK_CONFIG,
@@ -14,6 +15,7 @@ export interface HudOverlayProps {
   room: RoomState;
   snapshot: GameSnapshot | null;
   localPlayerId: string | null;
+  spectatorTargetId?: string | null;
   pingMs?: number | null;
   onOpenSettings: () => void;
   onLeaveRoom?: () => void;
@@ -104,29 +106,36 @@ export function HudOverlay({
   room,
   snapshot,
   localPlayerId,
+  spectatorTargetId = null,
   pingMs = null,
   onOpenSettings,
   onLeaveRoom,
   voiceState,
   onToggleMic,
 }: HudOverlayProps): JSX.Element {
+  const [kickMenuOpen, setKickMenuOpen] = useState(false);
+  const kickMenuRef = useRef<HTMLDivElement | null>(null);
   const fullscreenActive = useIsFullscreen();
   const canFullscreen = isFullscreenSupported();
 
   const settings = room.settings ?? DEFAULT_ROOM_SETTINGS;
+  const mode = snapshot?.mode ?? room.mode;
   const phase = snapshot?.phase ?? room.phase;
   const sortedPlayers = [...room.players].sort((a, b) => a.slot - b.slot);
+  const kickablePlayers = room.players.filter((player) => player.id !== room.hostId);
 
   const tankWinScore =
     snapshot?.winScore ?? settings.tankWinScore ?? TANK_CONFIG.defaultWinScore;
   const tankFormat = snapshot?.tankFormat ?? settings.tankFormat;
-  const tankTeamMode = Boolean(
-    snapshot?.teamMode ??
-      (settings.tankTeamMode ||
-        tankFormat === '2v2' ||
-        tankFormat === '3v3' ||
-        tankFormat === '2v2v2')
-  );
+  const tankTeamMode =
+    mode === 'tank' &&
+    Boolean(
+      snapshot?.teamMode ??
+        (settings.tankTeamMode ||
+          tankFormat === '2v2' ||
+          tankFormat === '3v3' ||
+          tankFormat === '2v2v2')
+    );
   const isTriTeam =
     tankFormat === '2v2v2' || (snapshot?.teamScores?.length ?? 0) === 3;
   const redPlayers = sortedPlayers.filter((p) => p.team === 0);
@@ -148,6 +157,30 @@ export function HudOverlay({
       : null;
 
   const isGameOver = phase === 'gameover';
+  useEffect(() => {
+    if (isGameOver || kickablePlayers.length === 0 || localPlayerId !== room.hostId) {
+      setKickMenuOpen(false);
+    }
+  }, [isGameOver, kickablePlayers.length, localPlayerId, room.hostId]);
+
+  useEffect(() => {
+    if (!kickMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !kickMenuRef.current?.contains(event.target)) {
+        setKickMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setKickMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [kickMenuOpen]);
+
   const interactivePointerClass = isGameOver ? 'pointer-events-none' : 'pointer-events-auto';
   const localSpeaking = Boolean(
     localPlayerId &&
@@ -202,7 +235,8 @@ export function HudOverlay({
         </div>
 
         <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
+          {mode === 'tank' && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
               {tankTeamMode ? (
                 isTriTeam ? (
                   <div className="flex items-center gap-1.5 rounded-[10px] border border-white/12 bg-[#181715]/48 px-2.5 py-1 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] sm:gap-2.5 sm:px-3.5">
@@ -378,10 +412,132 @@ export function HudOverlay({
                   {tankStageLabel}
                 </div>
               )}
-          </div>
+            </div>
+          )}
+
+          {mode === 'royale' && snapshot?.royaleState && (() => {
+            const ownTank = snapshot.entities.find(
+              (entity) => entity.kind === 'tank' && entity.ownerId === localPlayerId
+            );
+            const loadout = ownTank?.hasSniper
+              ? 'SNIPER READY'
+              : ownTank?.hasShield
+                ? 'SHIELD'
+                : ownTank?.hasSuperRicochet
+                  ? '3× RICOCHET'
+                  : ownTank?.gadget === 'emp_mine'
+                    ? 'EMP MINE [E]'
+                    : ownTank?.gadget === 'decoy_flare'
+                      ? 'DECOY [E]'
+                      : 'STANDARD';
+            const spectating = ownTank?.hp === 0;
+            const followedTank =
+              snapshot.entities.find(
+                (entity) => entity.kind === 'tank' && (entity.ownerId ?? entity.id) === spectatorTargetId
+              ) ??
+              snapshot.entities.find((entity) => entity.kind === 'tank' && entity.hp !== 0);
+            return (
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <span className="rounded-full border border-emerald-400/40 bg-emerald-950/60 px-3 py-1 text-xs font-black text-emerald-200">
+                  {snapshot.royaleState.aliveCount} ALIVE
+                </span>
+                <span className="rounded-full border border-amber-400/40 bg-amber-950/50 px-3 py-1 text-xs font-bold text-amber-100">
+                  {snapshot.scores[localPlayerId ?? ''] ?? 0} KILLS
+                </span>
+                <span className="rounded-full border border-cyan-400/35 bg-slate-950/65 px-3 py-1 text-[11px] font-bold text-cyan-100">
+                  {loadout}
+                </span>
+                <span className="rounded-full border border-white/20 bg-[#181715]/60 px-3 py-1 font-mono text-xs font-bold text-white">
+                  STORM {snapshot.royaleState.zone.phase + 1} · {Math.ceil(snapshot.royaleState.zone.phaseTimeLeftSec)}s
+                </span>
+                {spectating && followedTank && (
+                  <span className="basis-full text-center text-xs font-bold text-amber-100">
+                    Spectating {room.players.find((player) => player.id === followedTank.ownerId)?.name ?? 'Player'} · Tap / ← → to switch
+                  </span>
+                )}
+                <div className="pointer-events-none absolute right-3 top-12 flex max-w-[260px] flex-col items-end gap-1">
+                  {snapshot.royaleState.killFeed.slice(0, 3).map((item) => (
+                    <span key={item.id} className="rounded-md border border-white/15 bg-stone-950/70 px-2 py-1 text-[10px] font-semibold text-white" style={{ borderLeftColor: item.accentColor }}>
+                      {item.text}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         <div className="relative flex shrink-0 items-center gap-1.5">
+          {localPlayerId !== null &&
+            room.hostId === localPlayerId &&
+            !isGameOver &&
+            kickablePlayers.length > 0 && (
+              <div ref={kickMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setKickMenuOpen((open) => !open)}
+                  aria-label="Manage players"
+                  title="Manage players"
+                  aria-expanded={kickMenuOpen}
+                  className={`${interactivePointerClass} inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[10px] border border-white/12 bg-[#181715]/42 text-[#F5F5F4]/90 transition-[transform,background-color,color] duration-150 hover:bg-[#181715]/78 hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer sm:h-8 sm:w-8 [@media(max-height:500px)]:h-7 [@media(max-height:500px)]:w-7`}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.8}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="h-4 w-4"
+                  >
+                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                    <circle cx="9" cy="7" r="4" />
+                    <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+                  </svg>
+                </button>
+                {kickMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Manage players"
+                    className="pointer-events-auto absolute right-0 top-9 z-50 min-w-48 rounded-[12px] border border-[#3A3631]/85 bg-[#181715]/92 p-1.5 shadow-xl backdrop-blur-md sm:top-10"
+                  >
+                    {kickablePlayers.map((player) => (
+                      <div
+                        key={player.id}
+                        className="flex items-center gap-2 rounded-[8px] px-2 py-1.5"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: player.color }}
+                        />
+                        <span className="min-w-0 flex-1 truncate text-xs font-medium text-[#F5F5F4]">
+                          {player.name}
+                        </span>
+                        {player.isBot && (
+                          <span className="rounded bg-white/10 px-1 py-0.5 text-[9px] font-bold text-[#A8A29E]">
+                            Bot
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            socketClient.kickPlayer(player.id);
+                            setKickMenuOpen(false);
+                          }}
+                          className="rounded-[6px] px-1.5 py-1 text-[10px] font-bold text-red-300 transition-colors hover:bg-red-950/70 hover:text-red-200"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
           {voiceState?.supported && onToggleMic && (
             <button
               type="button"
@@ -539,7 +695,7 @@ export function HudOverlay({
       )}
 
       {countdownDisplay === null && snapshot?.roundBanner && phase !== 'gameover' && (
-        <div className="pointer-events-none fixed inset-0 flex items-center justify-center px-4">
+        <div className="pointer-events-none fixed inset-x-0 top-[18%] flex justify-center px-4">
           <div
             key={snapshot.roundBanner}
             className="animate-banner-pop rounded-[16px] border border-[#3A3631] bg-[#181715]/90 px-6 py-3.5 text-center"

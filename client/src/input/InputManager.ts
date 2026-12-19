@@ -11,12 +11,14 @@ const DOWN_KEYS = new Set(['KeyS', 'ArrowDown']);
 const LEFT_KEYS = new Set(['KeyA', 'ArrowLeft']);
 const RIGHT_KEYS = new Set(['KeyD', 'ArrowRight']);
 const ACTION_KEYS = new Set(['Space', 'Enter', 'NumpadEnter']);
+const GADGET_KEYS = new Set(['KeyE', 'ShiftLeft', 'ShiftRight']);
 const GAME_KEYS = new Set([
   ...UP_KEYS,
   ...DOWN_KEYS,
   ...LEFT_KEYS,
   ...RIGHT_KEYS,
   ...ACTION_KEYS,
+  ...GADGET_KEYS,
 ]);
 
 export interface DirectionalStickState {
@@ -65,6 +67,7 @@ export class InputManager {
   private virtualTankTurn = 0;
   private virtualTankThrottle = 0;
   private virtualAction = false;
+  private virtualGadget = false;
   private virtualReverse = false;
   private autoFire = false;
 
@@ -77,10 +80,10 @@ export class InputManager {
   };
   private resolvedTankOverride: { moveX: number; moveY: number } | null = null;
   private quickTurn180Pending = false;
-
   private lastSentMoveX = 0;
   private lastSentMoveY = 0;
   private lastSentAction = false;
+  private lastSentGadget = false;
   private predictedTankAngle: number | undefined = undefined;
 
   start(): void {
@@ -132,6 +135,7 @@ export class InputManager {
     this.virtualTankTurn = 0;
     this.virtualTankThrottle = 0;
     this.virtualAction = false;
+    this.virtualGadget = false;
     this.virtualReverse = false;
     this.analogArcadeTurn = 0;
     this.analogArcadeThrottle = 0;
@@ -141,7 +145,7 @@ export class InputManager {
     this.flushIfInputChanged();
   }
 
-  /** Sets the active game mode (Tank-only) and resets transient virtual/aim state if changed. */
+  /** Sets the active game mode ('tank' | 'royale') and resets transient virtual/aim state if changed. */
   setMode(mode: GameModeId): void {
     if (this.mode === mode) {
       return;
@@ -167,6 +171,11 @@ export class InputManager {
 
   setVirtualAction(active: boolean): void {
     this.virtualAction = Boolean(active);
+    this.flushIfInputChanged();
+  }
+
+  setVirtualGadget(active: boolean): void {
+    this.virtualGadget = Boolean(active);
     this.flushIfInputChanged();
   }
 
@@ -254,7 +263,6 @@ export class InputManager {
     this.quickTurn180Pending = false;
     return true;
   }
-
   setPredictedTankAngle(angle: number | undefined): void {
     if (angle === undefined || !Number.isFinite(angle)) {
       this.predictedTankAngle = undefined;
@@ -268,7 +276,7 @@ export class InputManager {
   }
 
   flushTankAngle(): void {
-    if (!this.running || this.mode !== 'tank') {
+    if (!this.running || (this.mode !== 'tank' && this.mode !== 'royale')) {
       return;
     }
     this.emitInput();
@@ -311,6 +319,9 @@ export class InputManager {
       moveX,
       moveY,
       action,
+      ...(this.mode === 'royale'
+        ? { gadget: this.virtualGadget || [...GADGET_KEYS].some((key) => this.pressedKeys.has(key)) }
+        : {}),
       ...(this.predictedTankAngle !== undefined
         ? {
             desiredAngle: this.predictedTankAngle,
@@ -346,6 +357,7 @@ export class InputManager {
     this.virtualTankTurn = 0;
     this.virtualTankThrottle = 0;
     this.virtualAction = false;
+    this.virtualGadget = false;
     this.virtualReverse = false;
     this.analogArcadeTurn = 0;
     this.analogArcadeThrottle = 0;
@@ -365,7 +377,8 @@ export class InputManager {
       actionTriggered ||
       current.moveX !== this.lastSentMoveX ||
       current.moveY !== this.lastSentMoveY ||
-      current.action !== this.lastSentAction
+      current.action !== this.lastSentAction ||
+      Boolean(current.gadget) !== this.lastSentGadget
     ) {
       this.emitInput(current);
     }
@@ -376,6 +389,7 @@ export class InputManager {
     this.lastSentMoveX = current.moveX;
     this.lastSentMoveY = current.moveY;
     this.lastSentAction = current.action;
+    this.lastSentGadget = Boolean(current.gadget);
     this.seq += 1;
     socketClient.sendInput({
       seq: this.seq,

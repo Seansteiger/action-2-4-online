@@ -1,10 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   ALL_TANK_MAP_IDS,
   DEFAULT_ROOM_SETTINGS,
   DEFAULT_TANK_CUSTOMIZATION,
-  MAX_PLAYERS,
+  getMaxPlayersForMode,
   MIN_PLAYERS,
   PLAYER_COLOR_NAMES,
   PLAYER_COLORS,
@@ -16,6 +16,8 @@ import {
   TANK_SPEED_OPTIONS,
   TEAM_COLORS,
   TEAM_NAMES,
+  type ChatMessage,
+  type GameModeId,
   type PlayerSlot,
   type RoomState,
   type TankCustomization,
@@ -47,6 +49,8 @@ export interface LobbyScreenProps {
   voiceState?: VoiceUiState;
   onToggleMic?: () => void;
   onClearVoiceError?: () => void;
+  chatMessages: ChatMessage[];
+  onSendChat: (text: string) => void;
 }
 
 const NAME_STORAGE_KEY = 'action24_player_name';
@@ -978,6 +982,8 @@ export function LobbyScreen({
   voiceState,
   onToggleMic,
   onClearVoiceError,
+  chatMessages,
+  onSendChat,
 }: LobbyScreenProps): JSX.Element {
   const [name, setName] = useState<string>(getInitialName);
   const [selectedColor, setSelectedColor] = useState<string>(getInitialColor);
@@ -989,6 +995,8 @@ export function LobbyScreen({
   const [joinCode, setJoinCode] = useState<string>(getInitialRoomCode);
   const [copied, setCopied] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [chatDraft, setChatDraft] = useState('');
+  const chatFeedRef = useRef<HTMLDivElement | null>(null);
 
   const localPlayerFromRoom =
     room && localPlayerId
@@ -1023,6 +1031,13 @@ export function LobbyScreen({
       setEditingRoundIndex(null);
     }
   }, [room]);
+
+  useEffect(() => {
+    const feed = chatFeedRef.current;
+    if (feed) {
+      feed.scrollTop = feed.scrollHeight;
+    }
+  }, [chatMessages]);
 
   const handleNameChange = (value: string): void => {
     setName(value);
@@ -1217,12 +1232,13 @@ export function LobbyScreen({
   const isHost = localPlayerId !== null && room.hostId === localPlayerId;
   const localPlayer = room.players.find((p) => p.id === localPlayerId) ?? null;
   const inviteUrl = `${window.location.origin}/?room=${room.code}`;
-  const slots: PlayerSlot[] = Array.from({ length: MAX_PLAYERS }, (_, i) => i as PlayerSlot);
+  const maxPlayers = getMaxPlayersForMode(room.mode);
+  const slots: PlayerSlot[] = Array.from({ length: maxPlayers }, (_, slot) => slot as PlayerSlot);
   const canStart = connected && room.players.length >= MIN_PLAYERS;
   const tankFormat: TankTeamFormat =
     settings.tankFormat ?? (settings.tankTeamMode ? '2v2' : 'ffa');
-  const isTankTeamMode = tankFormat !== 'ffa';
-  const isTriTeam = tankFormat === '2v2v2';
+  const isTankTeamMode = room.mode === 'tank' && tankFormat !== 'ffa';
+  const isTriTeam = room.mode === 'tank' && tankFormat === '2v2v2';
   const showTeamBadges = isTankTeamMode;
   const teamOptions: TeamId[] = isTriTeam ? [0, 1, 2] : [0, 1];
   const redCount = room.players.filter((p) => p.team === 0).length;
@@ -1255,6 +1271,10 @@ export function LobbyScreen({
     ? settings.tankStageQueue
     : [settings.tankMap];
 
+  const modeTabs: ReadonlyArray<{ id: GameModeId; label: string }> = [
+    { id: 'tank', label: 'Tank Fight' },
+    { id: 'royale', label: 'Battle Royale' },
+  ];
   const handleCopyText = async (text: string): Promise<void> => {
     try {
       await navigator.clipboard.writeText(text);
@@ -1490,11 +1510,13 @@ export function LobbyScreen({
                   )}
                 </div>
                 <span className="font-mono text-xs font-semibold text-[#A8A29E] tabular-nums">
-                  {room.players.length}/{MAX_PLAYERS}
+                  {room.players.length}/{maxPlayers}
                 </span>
               </div>
 
-              <div className="divide-y divide-[#3A3631] border-t border-[#3A3631]">
+              <div className={room.mode === 'royale'
+                ? 'grid grid-cols-2 gap-x-3 border-t border-[#3A3631]'
+                : 'divide-y divide-[#3A3631] border-t border-[#3A3631]'}>
                 {slots.map((slot) => {
                   const player = room.players.find((p) => p.slot === slot);
                   const color = player?.color ?? PLAYER_COLORS[slot % PLAYER_COLORS.length];
@@ -1503,7 +1525,9 @@ export function LobbyScreen({
                     return (
                       <div
                         key={slot}
-                        className="flex items-center justify-between py-2"
+                        className={`flex items-center justify-between py-2 ${
+                          room.mode === 'royale' ? 'border-b border-[#3A3631]' : ''
+                        }`}
                       >
                         <div className="flex items-center gap-2.5">
                           <span
@@ -1540,7 +1564,9 @@ export function LobbyScreen({
                   return (
                     <div
                       key={player.id}
-                      className="flex items-center justify-between gap-2 py-2"
+                      className={`flex items-center justify-between gap-2 py-2 ${
+                        room.mode === 'royale' ? 'border-b border-[#3A3631]' : ''
+                      }`}
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <TankIcon
@@ -1698,6 +1724,67 @@ export function LobbyScreen({
                 })}
               </div>
 
+              <section className="mt-3 rounded-[14px] border border-[#3A3631] bg-[#181715] p-3">
+                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-[#D6D3D1]">
+                  Lobby Chat
+                </h3>
+                <div
+                  ref={chatFeedRef}
+                  aria-live="polite"
+                  className="mb-2 flex max-h-40 min-h-20 flex-col gap-2 overflow-y-auto rounded-[9px] border border-[#332F2B] bg-[#151412] p-2"
+                >
+                  {chatMessages.length === 0 ? (
+                    <p className="my-auto text-center text-xs text-[#78716C]">
+                      Say hello to your room.
+                    </p>
+                  ) : (
+                    chatMessages.map((message) => (
+                      <div key={message.id} className="flex min-w-0 items-start gap-2 text-xs">
+                        <span
+                          aria-hidden="true"
+                          className="mt-1 h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: message.playerColor }}
+                        />
+                        <p className="min-w-0 break-words text-[#D6D3D1]">
+                          <span className="mr-1 font-bold text-[#F5F5F4]">
+                            {message.playerName}
+                          </span>
+                          {message.text}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <form
+                  className="flex gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const text = chatDraft.trim();
+                    if (!text) return;
+                    onSendChat(text);
+                    setChatDraft('');
+                  }}
+                >
+                  <input
+                    value={chatDraft}
+                    onChange={(event) => setChatDraft(event.target.value)}
+                    onKeyDown={(event) => event.stopPropagation()}
+                    onKeyUp={(event) => event.stopPropagation()}
+                    maxLength={80}
+                    aria-label="Lobby chat message"
+                    placeholder="Message your room…"
+                    className="min-w-0 flex-1 rounded-[9px] border border-[#3A3631] bg-[#22201D] px-3 py-2 text-xs text-[#F5F5F4] outline-none placeholder:text-[#78716C] focus:border-[#D97706]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!chatDraft.trim()}
+                    className="rounded-[9px] bg-[#D97706] px-3 py-2 text-xs font-bold text-[#181715] transition-[transform,background-color] duration-150 hover:bg-[#F59E0B] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                  >
+                    Send
+                  </button>
+                </form>
+              </section>
+
               <div className="mt-1 border-t border-[#332F2B] pt-3">
                 <YourTankCard
                   color={activeTankColor}
@@ -1714,7 +1801,7 @@ export function LobbyScreen({
               </div>
             </div>
 
-            {isHost && room.players.length < MAX_PLAYERS && (
+            {isHost && room.players.length < maxPlayers && (
               <div className="flex items-center gap-2 border-t border-[#3A3631] pt-3">
                 <button
                   type="button"
@@ -1724,12 +1811,12 @@ export function LobbyScreen({
                 >
                   + Add Bot
                 </button>
-                {(tankFormat === '3v3' || tankFormat === '2v2v2') && (
+                {room.mode === 'tank' && (tankFormat === '3v3' || tankFormat === '2v2v2') && (
                   <button
                     type="button"
                     disabled={!connected}
                     onClick={() => {
-                      const needed = MAX_PLAYERS - room.players.length;
+                      const needed = maxPlayers - room.players.length;
                       for (let i = 0; i < needed; i++) {
                         socketClient.addBot();
                       }
@@ -1739,83 +1826,155 @@ export function LobbyScreen({
                     {tankFormat === '2v2v2' ? 'Fill 2v2v2' : 'Fill 3v3'}
                   </button>
                 )}
+                {room.mode === 'royale' && (
+                  <button
+                    type="button"
+                    disabled={!connected}
+                    onClick={() => {
+                      const needed = maxPlayers - room.players.length;
+                      for (let i = 0; i < needed; i++) {
+                        socketClient.addBot();
+                      }
+                    }}
+                    className="shrink-0 rounded-[10px] border border-amber-500/40 bg-amber-950/30 px-3.5 py-2 text-xs font-bold text-amber-200 transition-[transform,background-color] duration-150 hover:bg-amber-900/50 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                  >
+                    + Fill Bots
+                  </button>
+                )}
               </div>
             )}
           </section>
 
-          {/* Tank Match Options */}
+          {/* Match Options */}
           <section className="flex flex-col gap-3.5 rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]">
-            <div className="flex flex-col gap-3 divide-y divide-[#3A3631]">
-              <TankStageSelector
-                stageMode={stageMode}
-                tankMap={settings.tankMap}
-                stageQueue={stageQueue}
-                winScore={settings.tankWinScore}
-                isHost={isHost}
-                editingRoundIndex={editingRoundIndex}
-                onChangeEditingRoundIndex={setEditingRoundIndex}
-              />
-
-              <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-3">
-                <SettingPillGroup
-                  label="Mode"
-                  options={[
-                    { value: 'ffa' as TankTeamFormat, label: 'Battle Royale' },
-                    { value: '2v2' as TankTeamFormat, label: '2v2' },
-                    { value: '3v3' as TankTeamFormat, label: '3v3' },
-                    { value: '2v2v2' as TankTeamFormat, label: '2v2v2' },
-                  ]}
-                  selectedValue={tankFormat}
-                  isHost={isHost}
-                  onSelect={(val) =>
-                    socketClient.updateSettings({
-                      tankFormat: val,
-                      tankTeamMode: val !== 'ffa',
-                    })
-                  }
-                />
-
-                <SettingPillGroup
-                  label="Win Score"
-                  options={SCORE_LIMIT_OPTIONS.map((score) => ({
-                    value: score,
-                    label: `${score}`,
-                  }))}
-                  selectedValue={settings.tankWinScore}
-                  isHost={isHost}
-                  onSelect={(tankWinScore) => socketClient.updateSettings({ tankWinScore })}
-                />
-
-                <SettingPillGroup
-                  label="Reload"
-                  options={TANK_RELOAD_OPTIONS}
-                  selectedValue={settings.tankReloadMs}
-                  isHost={isHost}
-                  onSelect={(tankReloadMs) => socketClient.updateSettings({ tankReloadMs })}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
-                <SettingPillGroup
-                  label="Speed (Tanks & Bullets)"
-                  options={TANK_SPEED_PILL_OPTIONS}
-                  selectedValue={settings.tankSpeed ?? TANK_DEFAULT_SPEED}
-                  isHost={isHost}
-                  onSelect={(tankSpeed) => socketClient.updateSettings({ tankSpeed })}
-                />
-
-                <SettingPillGroup
-                  label="Drift"
-                  options={TANK_DRIFT_IDS.map((id) => ({
-                    value: id,
-                    label: TANK_DRIFT_CONFIG[id].label,
-                  }))}
-                  selectedValue={settings.tankDrift ?? 'classic'}
-                  isHost={isHost}
-                  onSelect={(tankDrift) => socketClient.updateSettings({ tankDrift })}
-                />
-              </div>
+            <div className="grid grid-cols-2 gap-1 rounded-[12px] border border-[#3A3631] bg-[#181715] p-1">
+              {modeTabs.map((tab) => {
+                const selected = room.mode === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    disabled={!isHost}
+                    onClick={() => {
+                      if (isHost && !selected) {
+                        socketClient.selectMode(tab.id);
+                      }
+                    }}
+                    className={`rounded-[8px] py-2 text-xs font-bold transition-[transform,background-color,color] duration-150 sm:text-sm ${
+                      selected
+                        ? 'bg-[#D97706] text-[#181715]'
+                        : 'text-[#A8A29E] hover:text-[#F5F5F4]'
+                    } ${
+                      isHost
+                        ? 'cursor-pointer active:scale-[0.98]'
+                        : 'cursor-default opacity-90'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
+
+            {room.mode === 'royale' && (
+              <>
+                <div className="rounded-[14px] border border-amber-500/25 bg-amber-950/20 p-3">
+                  <h3 className="text-sm font-bold text-amber-100">Scorched Basin</h3>
+                  <p className="mt-1 text-xs text-stone-300">10-player Battle Royale · 3400 × 2200</p>
+                  <p className="mt-1 text-[11px] text-stone-400">Sniper · EMP mines · Decoy flares · shrinking storm</p>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <SettingPillGroup
+                    label="Speed"
+                    options={TANK_SPEED_PILL_OPTIONS}
+                    selectedValue={settings.tankSpeed ?? TANK_DEFAULT_SPEED}
+                    isHost={isHost}
+                    onSelect={(tankSpeed) => socketClient.updateSettings({ tankSpeed })}
+                  />
+                  <SettingPillGroup
+                    label="Drift"
+                    options={TANK_DRIFT_IDS.map((id) => ({ value: id, label: TANK_DRIFT_CONFIG[id].label }))}
+                    selectedValue={settings.tankDrift ?? 'classic'}
+                    isHost={isHost}
+                    onSelect={(tankDrift) => socketClient.updateSettings({ tankDrift })}
+                  />
+                </div>
+              </>
+            )}
+
+            {room.mode === 'tank' && (
+              <div className="flex flex-col gap-3 divide-y divide-[#3A3631]">
+                <TankStageSelector
+                  stageMode={stageMode}
+                  tankMap={settings.tankMap}
+                  stageQueue={stageQueue}
+                  winScore={settings.tankWinScore}
+                  isHost={isHost}
+                  editingRoundIndex={editingRoundIndex}
+                  onChangeEditingRoundIndex={setEditingRoundIndex}
+                />
+
+                <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-3">
+                  <SettingPillGroup
+                    label="Mode"
+                    options={[
+                      { value: 'ffa' as TankTeamFormat, label: 'Free-for-All' },
+                      { value: '2v2' as TankTeamFormat, label: '2v2' },
+                      { value: '3v3' as TankTeamFormat, label: '3v3' },
+                      { value: '2v2v2' as TankTeamFormat, label: '2v2v2' },
+                    ]}
+                    selectedValue={tankFormat}
+                    isHost={isHost}
+                    onSelect={(val) =>
+                      socketClient.updateSettings({
+                        tankFormat: val,
+                        tankTeamMode: val !== 'ffa',
+                      })
+                    }
+                  />
+
+                  <SettingPillGroup
+                    label="Win Score"
+                    options={SCORE_LIMIT_OPTIONS.map((score) => ({
+                      value: score,
+                      label: `${score}`,
+                    }))}
+                    selectedValue={settings.tankWinScore}
+                    isHost={isHost}
+                    onSelect={(tankWinScore) => socketClient.updateSettings({ tankWinScore })}
+                  />
+
+                  <SettingPillGroup
+                    label="Reload"
+                    options={TANK_RELOAD_OPTIONS}
+                    selectedValue={settings.tankReloadMs}
+                    isHost={isHost}
+                    onSelect={(tankReloadMs) => socketClient.updateSettings({ tankReloadMs })}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-2">
+                  <SettingPillGroup
+                    label="Speed (Tanks & Bullets)"
+                    options={TANK_SPEED_PILL_OPTIONS}
+                    selectedValue={settings.tankSpeed ?? TANK_DEFAULT_SPEED}
+                    isHost={isHost}
+                    onSelect={(tankSpeed) => socketClient.updateSettings({ tankSpeed })}
+                  />
+
+                  <SettingPillGroup
+                    label="Drift"
+                    options={TANK_DRIFT_IDS.map((id) => ({
+                      value: id,
+                      label: TANK_DRIFT_CONFIG[id].label,
+                    }))}
+                    selectedValue={settings.tankDrift ?? 'classic'}
+                    isHost={isHost}
+                    onSelect={(tankDrift) => socketClient.updateSettings({ tankDrift })}
+                  />
+                </div>
+              </div>
+            )}
           </section>
         </div>
 

@@ -1,6 +1,7 @@
 import type { Server } from 'socket.io';
 import {
   DEFAULT_ROOM_SETTINGS,
+  MIN_PLAYERS,
   PHYSICS_TICK_HZ,
   PHYSICS_TICK_MS,
   SOCKET_EVENTS,
@@ -15,7 +16,9 @@ import {
   type ServerToClientEvents,
 } from '@action24/shared';
 import { TankBotAI } from './TankBotAI.js';
+import { RoyaleBotAI } from './RoyaleBotAI.js';
 import type { IGameMode } from './modes/IGameMode.js';
+import { RoyaleMode } from './modes/RoyaleMode.js';
 import { TankMode } from './modes/TankMode.js';
 
 export type TypedServer = Server<ClientToServerEvents, ServerToClientEvents>;
@@ -34,13 +37,19 @@ function clampAxis(v: number): number {
   return Math.max(-1, Math.min(1, v));
 }
 
-function createModeInstance(): IGameMode {
-  return new TankMode();
+function createModeInstance(modeId: GameModeId): IGameMode {
+  switch (modeId) {
+    case 'tank':
+      return new TankMode();
+    case 'royale':
+      return new RoyaleMode();
+  }
 }
 
 export class GameLoop {
   private readonly io: TypedServer;
   private readonly roomCode: string;
+  private readonly modeId: GameModeId;
   private readonly players: PlayerInfo[];
   private readonly settings: RoomSettings;
   private readonly mode: IGameMode;
@@ -61,17 +70,19 @@ export class GameLoop {
   private lastSnapshot: GameSnapshot | null = null;
   private botSeq = 0;
   private readonly tankBotAI = new TankBotAI();
+  private readonly royaleBotAI = new RoyaleBotAI();
 
   constructor(
     io: TypedServer,
     roomCode: string,
-    _modeId: GameModeId,
+    modeId: GameModeId,
     players: PlayerInfo[],
     settings: RoomSettings = DEFAULT_ROOM_SETTINGS,
     callbacks: GameLoopCallbacks = {}
   ) {
     this.io = io;
     this.roomCode = roomCode;
+    this.modeId = modeId;
     this.players = players.map((p) => ({
       ...p,
       ...(p.tankCustomization ? { tankCustomization: { ...p.tankCustomization } } : {}),
@@ -82,7 +93,7 @@ export class GameLoop {
     };
     this.callbacks = callbacks;
 
-    this.mode = createModeInstance();
+    this.mode = createModeInstance(modeId);
     this.mode.init(this.players, this.settings);
   }
 
@@ -100,7 +111,7 @@ export class GameLoop {
 
     const initialSnapshot = this.buildSnapshot([{ type: 'countdown' }]);
     this.lastSnapshot = initialSnapshot;
-    this.io.to(this.roomCode).emit(SOCKET_EVENTS.GAME_SNAPSHOT, initialSnapshot);
+    this.emitSnapshot(initialSnapshot);
 
     this.scheduleNextWake();
   }
@@ -121,17 +132,33 @@ export class GameLoop {
         typeof input.fireAngle === 'number' && Number.isFinite(input.fireAngle)
           ? input.fireAngle
           : undefined,
+      gadget: Boolean(input.gadget),
     });
   }
 
   removePlayer(playerId: string): void {
-    const idx = this.players.findIndex((p) => p.id === playerId);
-    if (idx !== -1) {
-      this.players.splice(idx, 1);
+    if (this.destroyed) return;
+    const index = this.players.findIndex((player) => player.id === playerId);
+    if (index < 0) return;
+    this.players.splice(index, 1);
+    this.mode.removePlayer(playerId);
+
+    const remaining = this.players.filter((player) => player.isBot || player.connected);
+    if (remaining.length >= MIN_PLAYERS) return;
+
+    this.phase = 'gameover';
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
     }
-    if (!this.destroyed) {
-      this.mode.removePlayer?.(playerId);
-    }
+    const winnerText =
+      remaining.length === 1 ? `${remaining[0].name} Wins!` : 'Match ended.';
+    this.broadcastTick += 1;
+    const finalSnapshot = this.buildSnapshot([], winnerText);
+    this.pendingEvents = [];
+    this.lastSnapshot = finalSnapshot;
+    this.emitSnapshot(finalSnapshot);
+    this.callbacks.onGameOver?.(finalSnapshot.scores, winnerText);
   }
 
   destroy(): void {
@@ -182,6 +209,9 @@ export class GameLoop {
       if (this.mode instanceof TankMode) {
         this.mode.stepCountdown(PHYSICS_TICK_MS);
       }
+      if (this.mode instanceof RoyaleMode) {
+        this.mode.stepCountdown(PHYSICS_TICK_MS);
+      }
 
       this.countdownTicks += 1;
       const elapsedSec = Math.floor(this.countdownTicks / PHYSICS_TICK_HZ);
@@ -223,7 +253,7 @@ export class GameLoop {
       const finalSnapshot = this.buildSnapshot(this.pendingEvents, overResult.winnerText);
       this.pendingEvents = [];
       this.lastSnapshot = finalSnapshot;
-      this.io.to(this.roomCode).emit(SOCKET_EVENTS.GAME_SNAPSHOT, finalSnapshot);
+      this.emitSnapshot(finalSnapshot);
       this.callbacks.onGameOver?.(finalSnapshot.scores, finalSnapshot.winnerText);
       return;
     }
@@ -240,6 +270,21 @@ export class GameLoop {
     this.pendingEvents = [];
     const snapshot = this.buildSnapshot(eventsToSend);
     this.lastSnapshot = snapshot;
+    this.emitSnapshot(snapshot);
+  }
+
+  private emitSnapshot(snapshot: GameSnapshot): void {
+    if (typeof this.mode.getSnapshotForPlayer === 'function') {
+      for (const player of this.players) {
+        if (!player.isBot && player.connected) {
+          this.io.to(player.id).emit(
+            SOCKET_EVENTS.GAME_SNAPSHOT,
+            this.mode.getSnapshotForPlayer(player.id, snapshot)
+          );
+        }
+      }
+      return;
+    }
     this.io.to(this.roomCode).emit(SOCKET_EVENTS.GAME_SNAPSHOT, snapshot);
   }
 
@@ -291,6 +336,11 @@ export class GameLoop {
   }
 
   private computeBotInput(bot: PlayerInfo, snapshot: GameSnapshot): PlayerInput {
-    return this.tankBotAI.computeInput(bot, snapshot, this.botSeq, this.settings);
+    switch (this.modeId) {
+      case 'tank':
+        return this.tankBotAI.computeInput(bot, snapshot, this.botSeq, this.settings);
+      case 'royale':
+        return this.royaleBotAI.computeInput(bot, snapshot, this.botSeq);
+    }
   }
 }

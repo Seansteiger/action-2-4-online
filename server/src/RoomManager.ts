@@ -1,5 +1,6 @@
 import {
   DEFAULT_ROOM_SETTINGS,
+  getMaxPlayersForMode,
   MAX_PLAYERS,
   MIN_PLAYERS,
   PLAYER_COLORS,
@@ -33,7 +34,7 @@ import { GameLoop, type TypedServer } from './GameLoop.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 4;
-const VALID_MODES = new Set<GameModeId>(['tank']);
+const VALID_MODES = new Set<GameModeId>(['tank', 'royale']);
 const VALID_RELOAD_MS = new Set<TankReloadMs>([2000, 4000, 5000]);
 const VALID_TANK_DRIFT = new Set<TankDriftPreset>(['tight', 'classic', 'drift']);
 const VALID_TANK_FORMATS = new Set<TankTeamFormat>(['ffa', '2v2', '3v3', '2v2v2']);
@@ -49,6 +50,12 @@ const BOT_TANK_CUSTOMIZATIONS: readonly TankCustomization[] = [
   { hull: 'sleek', turret: 'sniper', pattern: 'chevron', accent: 'cyan' },
   { hull: 'compact', turret: 'hex', pattern: 'camo', accent: 'lime' },
   { hull: 'standard', turret: 'classic', pattern: 'solid', accent: 'white' },
+  { hull: 'heavy', turret: 'hex', pattern: 'chevron', accent: 'crimson' },
+  { hull: 'sleek', turret: 'twin', pattern: 'camo', accent: 'obsidian' },
+  { hull: 'compact', turret: 'sniper', pattern: 'stripes', accent: 'lime' },
+  { hull: 'standard', turret: 'hex', pattern: 'chevron', accent: 'cyan' },
+  { hull: 'heavy', turret: 'classic', pattern: 'camo', accent: 'gold' },
+  { hull: 'sleek', turret: 'classic', pattern: 'solid', accent: 'white' },
 ];
 
 interface RoomRecord {
@@ -58,6 +65,7 @@ interface RoomRecord {
   phase: RoomPhase;
   settings: RoomSettings;
   players: PlayerInfo[];
+  chatMessages: ChatMessage[];
   loop: GameLoop | null;
   voicePeers: Map<string, VoicePeerState>;
   lastEmoteAt: Map<string, number>;
@@ -137,6 +145,7 @@ export class RoomManager {
         tankStageQueue: [...DEFAULT_ROOM_SETTINGS.tankStageQueue],
       },
       players: [hostPlayer],
+      chatMessages: [],
       loop: null,
       voicePeers: new Map(),
       lastEmoteAt: new Map(),
@@ -169,13 +178,14 @@ export class RoomManager {
       return;
     }
 
-    if (room.players.length >= MAX_PLAYERS) {
-      this.emitError(socketId, 'Room is full (maximum 6 players).');
+    if (this.socketToRoom.get(socketId) === normalizedCode) {
+      this.emitRoomState(room);
       return;
     }
 
-    if (this.socketToRoom.get(socketId) === normalizedCode) {
-      this.emitRoomState(room);
+    const maxPlayers = getMaxPlayersForMode(room.mode);
+    if (room.players.length >= maxPlayers) {
+      this.emitError(socketId, `Room is full (maximum ${maxPlayers} players).`);
       return;
     }
 
@@ -185,7 +195,7 @@ export class RoomManager {
 
     const slot = this.findLowestFreeSlot(room);
     if (slot === null) {
-      this.emitError(socketId, 'Room is full (maximum 6 players).');
+      this.emitError(socketId, `Room is full (maximum ${maxPlayers} players).`);
       return;
     }
 
@@ -230,6 +240,9 @@ export class RoomManager {
     this.io.to(socketId).emit(SOCKET_EVENTS.VOICE_PEERS, {
       peers: Array.from(room.voicePeers.values()),
     });
+    for (const message of room.chatMessages) {
+      this.io.to(socketId).emit(SOCKET_EVENTS.ROOM_CHAT_MESSAGE, message);
+    }
   }
 
   leaveRoom(socketId: string): void {
@@ -256,6 +269,21 @@ export class RoomManager {
     }
 
     const prevMode = room.mode;
+    if (room.mode === 'royale' && mode !== 'royale' && room.players.length > MAX_PLAYERS) {
+      const excess = room.players.length - MAX_PLAYERS;
+      const bots = room.players
+        .filter((player) => player.isBot)
+        .sort((a, b) => b.slot - a.slot)
+        .slice(0, excess);
+      const removedIds = new Set(bots.map((bot) => bot.id));
+      room.players = room.players.filter((player) => !removedIds.has(player.id));
+      if (room.players.length > MAX_PLAYERS) {
+        this.emitError(socketId, 'Remove extra players before switching to a 6-player mode (max 6).');
+        this.emitRoomState(room);
+        return;
+      }
+    }
+
     room.mode = mode;
     if (prevMode !== mode) {
       this.rebalanceTeams(room);
@@ -530,14 +558,15 @@ export class RoomManager {
       return;
     }
 
-    if (room.players.length >= MAX_PLAYERS) {
-      this.emitError(socketId, 'Room is full (maximum 6 players).');
+    const maxPlayers = getMaxPlayersForMode(room.mode);
+    if (room.players.length >= maxPlayers) {
+      this.emitError(socketId, `Room is full (maximum ${maxPlayers} players).`);
       return;
     }
 
     const slot = this.findLowestFreeSlot(room);
     if (slot === null) {
-      this.emitError(socketId, 'Room is full (maximum 6 players).');
+      this.emitError(socketId, `Room is full (maximum ${maxPlayers} players).`);
       return;
     }
 
@@ -595,24 +624,14 @@ export class RoomManager {
     if (!target.isBot) {
       this.socketToRoom.delete(targetPlayerId);
       this.io.to(targetPlayerId).emit(SOCKET_EVENTS.ROOM_KICKED, {
-        reason: 'You were removed by the host.',
+        reason: 'You were removed from the room by the host.',
       });
       this.io.sockets?.sockets?.get(targetPlayerId)?.leave(room.code);
     }
 
-    if (room.loop) {
-      (room.loop as { removePlayer?: (id: string) => void }).removePlayer?.(targetPlayerId);
-      if (room.players.length < MIN_PLAYERS) {
-        room.loop.destroy();
-        room.loop = null;
-        room.phase = 'lobby';
-        for (const p of room.players) {
-          p.score = 0;
-          if (p.id === room.hostId) {
-            p.ready = true;
-          }
-        }
-      }
+    room.loop?.removePlayer(targetPlayerId);
+    if (room.phase === 'lobby') {
+      this.rebalanceTeams(room);
     }
 
     if (removedVoice) {
@@ -752,6 +771,7 @@ export class RoomManager {
       player.score = 0;
       player.ready = true;
     }
+    this.rebalanceTeams(room);
 
     room.phase = 'lobby';
     this.emitRoomState(room);
@@ -778,6 +798,9 @@ export class RoomManager {
       room.players = room.players.filter((p) => p.id !== socketId);
     } else {
       player.connected = false;
+    }
+    if (room.phase === 'lobby') {
+      this.rebalanceTeams(room);
     }
 
     const connectedHumans = room.players.filter((p) => !p.isBot && p.connected);
@@ -860,6 +883,12 @@ export class RoomManager {
       timestamp: now,
     };
 
+    if (room.phase === 'lobby') {
+      room.chatMessages.push(message);
+      if (room.chatMessages.length > 40) {
+        room.chatMessages.splice(0, room.chatMessages.length - 40);
+      }
+    }
     this.io.to(room.code).emit(SOCKET_EVENTS.ROOM_CHAT_MESSAGE, message);
   }
 
@@ -912,8 +941,10 @@ export class RoomManager {
 
   private findLowestFreeSlot(room: RoomRecord): PlayerSlot | null {
     const used = new Set(room.players.map((p) => p.slot));
-    for (const slot of [0, 1, 2, 3, 4, 5] as const) {
-      if (!used.has(slot)) return slot;
+    const maxPlayers = getMaxPlayersForMode(room.mode);
+    for (let slot = 0; slot < maxPlayers; slot++) {
+      const typedSlot = slot as PlayerSlot;
+      if (!used.has(typedSlot)) return typedSlot;
     }
     return null;
   }
@@ -1039,6 +1070,15 @@ export class RoomManager {
           if (donorPlayers.length > 0) {
             donorPlayers[0].team = targetTeam;
           }
+        }
+      }
+    } else if (teamCount === 2 && room.players.length >= 2) {
+      for (const targetTeam of [0, 1] as const) {
+        if (getTeamPlayers(targetTeam).length > 0) continue;
+        const donorTeam = (targetTeam === 0 ? 1 : 0) as TeamId;
+        const donorPlayers = sortMovable(getTeamPlayers(donorTeam)).filter((p) => !p.teamLocked);
+        if (donorPlayers.length > 0 && getTeamPlayers(donorTeam).length >= 2) {
+          donorPlayers[0].team = targetTeam;
         }
       }
     }

@@ -2,13 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
+  ROYALE_HEIGHT,
+  ROYALE_WIDTH,
   buildTaperedCapsuleVertices,
   collideCirclePolygon,
   getTankSpeedScale,
   getTankTurnRate,
   lerpAngle,
   PHYSICS_TICK_HZ,
+  ROYALE_OBSTACLES,
+  ROYALE_RIM_VERTICES,
   polygonCentroid,
+  buildRimWallPolygons,
   stepTankDriveVelocity,
   TANK_CONFIG,
   TANK_DEFAULT_SPEED,
@@ -40,6 +45,7 @@ export interface GameCanvasProps {
   players: PlayerInfo[];
   localPlayerId: string | null;
   onSnapshotUpdate?: (snapshot: GameSnapshot) => void;
+  onSpectatorTargetChange?: (targetId: string | null) => void;
 }
 
 interface CanvasViewportSize {
@@ -164,6 +170,10 @@ type ClientTankObstacle =
 
 const TANK_OBSTACLE_CACHE = new Map<TankMapId, ClientTankObstacle[]>();
 const TANK_ARENA_WALL_THICKNESS = 24;
+const ROYALE_OBSTACLES_CACHE: ClientTankObstacle[] = [
+  ...buildRimWallPolygons(ROYALE_RIM_VERTICES),
+  ...ROYALE_OBSTACLES.map((obstacle) => [...obstacle.points]),
+].map((points) => ({ kind: 'poly', points, centroid: polygonCentroid(points) }));
 
 function getTankObstaclesForMap(mapId: string | undefined): ReadonlyArray<ClientTankObstacle> {
   if (!mapId || !(mapId in TANK_MAPS)) {
@@ -239,6 +249,36 @@ function getDynamicTankPolygons(snapshot: GameSnapshot): Vec2[][] {
   return polys;
 }
 
+function getDynamicRoyalePolygons(snapshot: GameSnapshot): Vec2[][] {
+  const state = snapshot.royaleState;
+  if (!state) return [];
+  const polygons: Vec2[][] = [];
+  for (const rotator of state.rotators) {
+    for (const localPolygon of rotator.localPolygons) {
+      polygons.push(localPolygon.map((point) => ({
+        x: rotator.pivot.x + point.x * Math.cos(rotator.angle) - point.y * Math.sin(rotator.angle),
+        y: rotator.pivot.y + point.x * Math.sin(rotator.angle) + point.y * Math.cos(rotator.angle),
+      })));
+    }
+  }
+  for (const gate of state.gates) {
+    if (gate.phase === 'closed' || gate.phase === 'opening') polygons.push(gate.polygon);
+  }
+  for (const crate of state.crates) {
+    const half = crate.size / 2;
+    const cos = Math.cos(crate.angle);
+    const sin = Math.sin(crate.angle);
+    polygons.push([
+      { x: -half, y: -half }, { x: half, y: -half },
+      { x: half, y: half }, { x: -half, y: half },
+    ].map((point) => ({
+      x: crate.x + point.x * cos - point.y * sin,
+      y: crate.y + point.x * sin + point.y * cos,
+    })));
+  }
+  return polygons;
+}
+
 function resolveTankPositionAndVelocity(
   startX: number,
   startY: number,
@@ -246,17 +286,21 @@ function resolveTankPositionAndVelocity(
   startVy: number,
   radius: number,
   obstacles: ReadonlyArray<ClientTankObstacle>,
-  dynamicPolygons?: ReadonlyArray<ReadonlyArray<Vec2>>
+  dynamicPolygons?: ReadonlyArray<ReadonlyArray<Vec2>>,
+  worldBounds?: { width: number; height: number; border: number }
 ): { x: number; y: number; vx: number; vy: number } {
   let x = startX;
   let y = startY;
   let vx = startVx;
   let vy = startVy;
 
-  const minBoundX = TANK_ARENA_WALL_THICKNESS + radius;
-  const maxBoundX = ARENA_WIDTH - TANK_ARENA_WALL_THICKNESS - radius;
-  const minBoundY = TANK_ARENA_WALL_THICKNESS + radius;
-  const maxBoundY = ARENA_HEIGHT - TANK_ARENA_WALL_THICKNESS - radius;
+  const width = worldBounds?.width ?? ARENA_WIDTH;
+  const height = worldBounds?.height ?? ARENA_HEIGHT;
+  const border = worldBounds?.border ?? TANK_ARENA_WALL_THICKNESS;
+  const minBoundX = border + radius;
+  const maxBoundX = width - border - radius;
+  const minBoundY = border + radius;
+  const maxBoundY = height - border - radius;
 
   const clampBounds = () => {
     if (x < minBoundX) {
@@ -392,7 +436,8 @@ function stepPredictedTankMotion(
   obstacles: ReadonlyArray<ClientTankObstacle>,
   speedMultiplier: number,
   tankDrift: TankDriftPreset,
-  dynamicPolygons?: ReadonlyArray<ReadonlyArray<Vec2>>
+  dynamicPolygons?: ReadonlyArray<ReadonlyArray<Vec2>>,
+  worldBounds?: { width: number; height: number; border: number }
 ): { x: number; y: number; vx: number; vy: number } {
   const { vx: nextVx, vy: nextVy } = stepTankDriveVelocity(
     vx,
@@ -414,7 +459,8 @@ function stepPredictedTankMotion(
     nextVy,
     TANK_CONFIG.radius,
     obstacles,
-    dynamicPolygons
+    dynamicPolygons,
+    worldBounds
   );
 }
 
@@ -430,6 +476,12 @@ interface WorldViewBounds {
   y: number;
   w: number;
   h: number;
+}
+
+interface RoyaleCameraState {
+  x: number;
+  y: number;
+  targetId: string | null;
 }
 
 const FULL_ARENA_VIEW: WorldViewBounds = { x: 0, y: 0, w: ARENA_WIDTH, h: ARENA_HEIGHT };
@@ -493,6 +545,7 @@ export function GameCanvas({
   players,
   localPlayerId,
   onSnapshotUpdate,
+  onSpectatorTargetChange,
 }: GameCanvasProps): JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -515,7 +568,8 @@ export function GameCanvas({
   const traumaRef = useRef<number>(0);
   const victoryRef = useRef<VictorySequenceState>(createInitialVictoryState());
   const activeEmotesRef = useRef<Map<string, ActiveEmoteState>>(new Map());
-
+  const royaleCameraRef = useRef<RoyaleCameraState | null>(null);
+  const reportedSpectatorTargetRef = useRef<string | null>(null);
   const playersRef = useRef(players);
   playersRef.current = players;
 
@@ -523,7 +577,9 @@ export function GameCanvas({
   localPlayerIdRef.current = localPlayerId;
 
   const onSnapshotUpdateRef = useRef(onSnapshotUpdate);
+  const onSpectatorTargetChangeRef = useRef(onSpectatorTargetChange);
   onSnapshotUpdateRef.current = onSnapshotUpdate;
+  onSpectatorTargetChangeRef.current = onSpectatorTargetChange;
 
   const [size, setSize] = useState<CanvasViewportSize>(() => ({
     width: ARENA_WIDTH,
@@ -590,7 +646,7 @@ export function GameCanvas({
         return;
       }
       const snap = socketClient.getLatestSnapshot();
-      if (snap?.mode !== 'tank' || snap.phase !== 'playing') {
+      if ((snap?.mode !== 'tank' && snap?.mode !== 'royale') || snap.phase !== 'playing') {
         return;
       }
       soundEngine.unlock();
@@ -632,7 +688,44 @@ export function GameCanvas({
           const tankSpeed = latestSnapshot?.tankSpeed ?? snapshot.tankSpeed ?? TANK_DEFAULT_SPEED;
           const tankDrift: TankDriftPreset =
             latestSnapshot?.tankDrift ?? snapshot.tankDrift ?? 'classic';
-          const view = getArenaViewBounds(snapshot);
+          let view = getArenaViewBounds(snapshot);
+          if (snapshot.mode === 'royale') {
+            const tanks = snapshot.entities.filter((entity) => entity.kind === 'tank' && entity.hp !== 0);
+            const localTank = tanks.find((entity) => entity.ownerId === localPlayerIdRef.current);
+            const selectedTank = tanks.find(
+              (entity) => (entity.ownerId ?? entity.id) === royaleCameraRef.current?.targetId
+            );
+            const target = localTank ?? selectedTank ?? tanks[0];
+            const targetX = target ? target.x + Math.cos(target.angle) * 55 : ROYALE_WIDTH / 2;
+            const targetY = target ? target.y + Math.sin(target.angle) * 55 : ROYALE_HEIGHT / 2;
+            const camera = royaleCameraRef.current ?? {
+              x: targetX,
+              y: targetY,
+              targetId: target ? target.ownerId ?? target.id : null,
+            };
+            camera.x += (targetX - camera.x) * 0.12;
+            camera.y += (targetY - camera.y) * 0.12;
+            camera.targetId = target ? target.ownerId ?? target.id : null;
+            royaleCameraRef.current = camera;
+            if (reportedSpectatorTargetRef.current !== camera.targetId) {
+              reportedSpectatorTargetRef.current = camera.targetId;
+              onSpectatorTargetChangeRef.current?.(camera.targetId);
+            }
+            const height = Math.min(765, ROYALE_HEIGHT);
+            const width = Math.min(ROYALE_WIDTH, height * (canvas.width / canvas.height));
+            view = {
+              x: Math.max(0, Math.min(ROYALE_WIDTH - width, camera.x - width / 2)),
+              y: Math.max(0, Math.min(ROYALE_HEIGHT - height, camera.y - height / 2)),
+              w: width,
+              h: height,
+            };
+          } else {
+            royaleCameraRef.current = null;
+            if (reportedSpectatorTargetRef.current !== null) {
+              reportedSpectatorTargetRef.current = null;
+              onSpectatorTargetChangeRef.current?.(null);
+            }
+          }
           const scale = Math.min(canvas.width / view.w, canvas.height / view.h);
           const offsetX = (canvas.width - view.w * scale) / 2 - view.x * scale;
           const offsetY = (canvas.height - view.h * scale) / 2 - view.y * scale;
@@ -662,12 +755,7 @@ export function GameCanvas({
               skidMarksRef.current.clear();
             }
 
-            if (
-              isTickReset ||
-              hasRoundEnd ||
-              bannerCleared ||
-              snapshot.phase === 'gameover'
-            ) {
+            if (isTickReset || bannerCleared || snapshot.phase === 'gameover') {
               predictedTankRef.current = null;
               pendingTankInputsRef.current = [];
               lastAckedSeqRef.current = 0;
@@ -687,11 +775,18 @@ export function GameCanvas({
             if (isNewTick && snapshot.events.length > 0) {
               soundEngine.playEvents(snapshot.events, localPlayerIdRef.current);
               particlesRef.current.spawnFromEvents(snapshot.events);
-              skidMarksRef.current.spawnFromEvents(snapshot.events);
+              skidMarksRef.current.spawnFromEvents(snapshot.events, snapshot.mode);
 
               for (const ev of snapshot.events) {
-                if (ev.type === 'shoot' && ev.ownerId) {
+                if ((ev.type === 'shoot' || ev.type === 'sniper') && ev.ownerId) {
                   triggerTankRecoil(ev.ownerId);
+                  if (ev.type === 'sniper' && ev.ownerId === localPlayerIdRef.current) {
+                    traumaRef.current = Math.min(1, traumaRef.current + 0.22);
+                  }
+                } else if (ev.type === 'barrel') {
+                  traumaRef.current = Math.min(1, traumaRef.current + 0.52);
+                } else if (ev.type === 'emp') {
+                  traumaRef.current = Math.min(1, traumaRef.current + 0.28);
                 } else if (ev.type === 'explosion' && ev.ownerId) {
                   traumaRef.current = Math.min(1, traumaRef.current + 0.42);
                 }
@@ -705,8 +800,10 @@ export function GameCanvas({
             victoryRef.current.active = false;
           } else if (!victoryRef.current.active) {
             const winnerTank = selectWinningTank(snapshot, playersRef.current);
-            const winnerX = winnerTank ? winnerTank.x : ARENA_WIDTH / 2;
-            const winnerY = winnerTank ? winnerTank.y : ARENA_HEIGHT * 0.4;
+            const worldWidth = snapshot.mode === 'royale' ? ROYALE_WIDTH : ARENA_WIDTH;
+            const worldHeight = snapshot.mode === 'royale' ? ROYALE_HEIGHT : ARENA_HEIGHT;
+            const winnerX = winnerTank ? winnerTank.x : worldWidth / 2;
+            const winnerY = winnerTank ? winnerTank.y : worldHeight * 0.4;
             const baseAngle = winnerTank ? winnerTank.angle : 0;
             const ownerKey = winnerTank ? (winnerTank.ownerId ?? winnerTank.id) : null;
             const winnerColor =
@@ -730,10 +827,14 @@ export function GameCanvas({
             particlesRef.current.spawnWinConfetti(winnerX, winnerY, winnerColor);
           }
 
-          const isPlaying = snapshot.phase === 'playing' && !snapshot.roundBanner;
+          const isPlaying = snapshot.phase === 'playing';
 
-          // Continuous subtle engine hum for Tank Fight while playing
-          if (isPlaying && localPlayerIdRef.current) {
+          // Continuous subtle engine hum for Tank Fight & Battle Royale while playing
+          if (
+            isPlaying &&
+            (snapshot.mode === 'tank' || snapshot.mode === 'royale') &&
+            localPlayerIdRef.current
+          ) {
             const localTank = snapshot.entities.find(
               (e) =>
                 e.kind === 'tank' &&
@@ -742,9 +843,9 @@ export function GameCanvas({
             if (localTank && (localTank.hp ?? 1) > 0) {
               const speed = Math.hypot(localTank.vx, localTank.vy);
               const maxSpeed = TANK_CONFIG.forwardSpeed * getTankSpeedScale(tankSpeed);
-              soundEngine.updateEngineHum('tank', true, Math.min(1, speed / maxSpeed));
+              soundEngine.updateEngineHum(snapshot.mode, true, Math.min(1, speed / maxSpeed));
             } else {
-              soundEngine.updateEngineHum('tank', false, 0);
+              soundEngine.updateEngineHum(snapshot.mode, false, 0);
             }
           } else {
             soundEngine.updateEngineHum('tank', false, 0);
@@ -769,11 +870,9 @@ export function GameCanvas({
           const localId = localPlayerIdRef.current;
           const activeLatest = latestSnapshot ?? snapshot;
           const canPredictTank =
-            snapshot.mode === 'tank' &&
+            (snapshot.mode === 'tank' || snapshot.mode === 'royale') &&
             snapshot.phase === 'playing' &&
-            !snapshot.roundBanner &&
             activeLatest.phase === 'playing' &&
-            !activeLatest.roundBanner &&
             Boolean(localId);
 
           const clearTankPrediction = () => {
@@ -799,7 +898,9 @@ export function GameCanvas({
             if (!serverTank || serverTank.hp === 0) {
               clearTankPrediction();
             } else {
-              const targetMapId = activeLatest.mapId ?? mapKey ?? undefined;
+              const targetMapId = activeLatest.mode === 'royale'
+                ? 'royale'
+                : activeLatest.mapId ?? mapKey ?? undefined;
               if (!predictedTankRef.current || predictedTankRef.current.mapId !== targetMapId) {
                 predictedTankRef.current = {
                   x: serverTank.x,
@@ -821,9 +922,18 @@ export function GameCanvas({
                 inputManager.setResolvedTankOverride(null);
               } else {
                 const pred = predictedTankRef.current;
-                const obstacles = getTankObstaclesForMap(targetMapId);
-                const renderedDynamicPolygons = getDynamicTankPolygons(snapshot);
-                const latestDynamicPolygons = getDynamicTankPolygons(activeLatest);
+                const royalePrediction = snapshot.mode === 'royale';
+                const worldBounds = royalePrediction
+                  ? { width: ROYALE_WIDTH, height: ROYALE_HEIGHT, border: 0 }
+                  : undefined;
+                const obstacles = royalePrediction
+                  ? ROYALE_OBSTACLES_CACHE
+                  : getTankObstaclesForMap(targetMapId);
+                const getDynamicPolygons = royalePrediction
+                  ? getDynamicRoyalePolygons
+                  : getDynamicTankPolygons;
+                const renderedDynamicPolygons = getDynamicPolygons(snapshot);
+                const latestDynamicPolygons = getDynamicPolygons(activeLatest);
                 const { moveX, moveY } = inputManager.getCurrentTankInput();
                 const dirStick = inputManager.getDirectionalStick();
                 const reverseHeld = inputManager.isVirtualReverse();
@@ -948,7 +1058,8 @@ export function GameCanvas({
                   obstacles,
                   tankSpeed,
                   tankDrift,
-                  renderedDynamicPolygons
+                  renderedDynamicPolygons,
+                  worldBounds
                 );
                 pred.x = stepped.x;
                 pred.y = stepped.y;
@@ -992,7 +1103,8 @@ export function GameCanvas({
                         obstacles,
                         tankSpeed,
                         tankDrift,
-                        latestDynamicPolygons
+                        latestDynamicPolygons,
+                        worldBounds
                       );
                       reconX = sim.x;
                       reconY = sim.y;
@@ -1042,7 +1154,8 @@ export function GameCanvas({
                         pred.vy,
                         TANK_CONFIG.radius,
                         obstacles,
-                        renderedDynamicPolygons
+                        renderedDynamicPolygons,
+                        worldBounds
                       );
                       pred.x = clamped.x;
                       pred.y = clamped.y;
@@ -1086,7 +1199,7 @@ export function GameCanvas({
               );
             }
 
-            if (victory.mode === 'tank' && victory.winnerId) {
+            if ((victory.mode === 'tank' || victory.mode === 'royale') && victory.winnerId) {
               hasVictoryZoom = true;
               const zoomT = Math.min(1, elapsedSec / 0.95);
               easedZoom = 1 - Math.pow(1 - zoomT, 3);
@@ -1195,7 +1308,7 @@ export function GameCanvas({
           }
 
           const tankEmotesMap = new Map<string, ActiveTankEmoteVisual>();
-          if (renderSnapshot.mode === 'tank' && activeEmotesRef.current.size > 0) {
+          if ((renderSnapshot.mode === 'tank' || renderSnapshot.mode === 'royale') && activeEmotesRef.current.size > 0) {
             for (const [playerId, entry] of activeEmotesRef.current) {
               const elapsed = Math.max(0, nowMs - entry.startedAtMs);
               if (elapsed >= EMOTE_DURATION_MS) {
@@ -1289,7 +1402,7 @@ export function GameCanvas({
             ctx.fillStyle = vignette;
             ctx.fillRect(0, 0, canvas.width, canvas.height);
             ctx.restore();
-          } else if (snapshot.mode === 'tank') {
+          } else if (snapshot.mode === 'tank' || snapshot.mode === 'royale') {
             ctx.save();
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             const cx = canvas.width / 2;
@@ -1337,13 +1450,68 @@ export function GameCanvas({
     };
   }, []);
 
+  const cycleRoyaleSpectator = (direction: number): boolean => {
+    const snapshot = socketClient.getLatestSnapshot();
+    if (snapshot?.mode !== 'royale') return false;
+    const localTank = snapshot.entities.find(
+      (entity) => entity.kind === 'tank' && entity.ownerId === localPlayerIdRef.current
+    );
+    if (localTank && localTank.hp !== 0) return false;
+    const livingTanks = snapshot.entities.filter(
+      (entity) => entity.kind === 'tank' && entity.hp !== 0
+    );
+    if (livingTanks.length < 2) return false;
+    const currentId = royaleCameraRef.current?.targetId;
+    const currentIndex = livingTanks.findIndex(
+      (entity) => (entity.ownerId ?? entity.id) === currentId
+    );
+    const nextIndex =
+      currentIndex < 0
+        ? direction > 0 ? 0 : livingTanks.length - 1
+        : (currentIndex + direction + livingTanks.length) % livingTanks.length;
+    const target = livingTanks[nextIndex];
+    const camera = royaleCameraRef.current;
+    royaleCameraRef.current = {
+      x: camera?.x ?? target.x,
+      y: camera?.y ?? target.y,
+      targetId: target.ownerId ?? target.id,
+    };
+    return true;
+  };
+
+  useEffect(() => {
+    const handleSpectatorKeyDown = (event: KeyboardEvent) => {
+      const activeElement = document.activeElement;
+      if (
+        activeElement?.tagName === 'INPUT' ||
+        activeElement?.tagName === 'TEXTAREA' ||
+        (activeElement instanceof HTMLElement && activeElement.isContentEditable)
+      ) return;
+      if (event.repeat) return;
+      const direction =
+        event.code === 'ArrowLeft' || event.code === 'KeyA'
+          ? -1
+          : event.code === 'ArrowRight' || event.code === 'KeyD'
+            ? 1
+            : 0;
+      if (direction && cycleRoyaleSpectator(direction)) event.preventDefault();
+    };
+    window.addEventListener('keydown', handleSpectatorKeyDown);
+    return () => window.removeEventListener('keydown', handleSpectatorKeyDown);
+  }, []);
+
   const backingWidth = Math.max(1, Math.round(size.width * size.dpr));
   const backingHeight = Math.max(1, Math.round(size.height * size.dpr));
 
   return (
     <div
       ref={containerRef}
-      onPointerDown={() => soundEngine.unlock()}
+      onPointerDown={(e) => {
+        soundEngine.unlock();
+        if (cycleRoyaleSpectator(1)) {
+          e.preventDefault();
+        }
+      }}
       className="relative h-full w-full overflow-hidden bg-[#181715] touch-none select-none"
     >
       <canvas
