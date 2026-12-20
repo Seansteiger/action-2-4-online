@@ -169,3 +169,47 @@
 .animate-rotate-landscape {
   animation: rotate-to-landscape 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
+
+/* Native PWA feel (only active when running as an installed standalone app) */
+html[data-standalone="true"],
+html[data-standalone="true"] body {
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+html[data-standalone="true"] .lobby-asphalt-bg {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+html[data-standalone="true"] input,
+html[data-standalone="true"] textarea,
+html[data-standalone="true"] [contenteditable="true"],
+html[data-standalone="true"] .selectable {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+html[data-standalone="true"] img,
+html[data-standalone="true"] a {
+  -webkit-user-drag: none;
+}
+
+html[data-standalone="true"] button,
+html[data-standalone="true"] a,
+html[data-standalone="true"] [role="button"] {
+  touch-action: manipulation;
+}
+
+html[data-standalone="true"] .allow-zoom {
+  touch-action: pinch-zoom pan-x pan-y;
+}
+
+html[data-standalone="true"] :focus:not(:focus-visible) {
+  outline: none;
+}

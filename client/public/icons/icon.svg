@@ -1,0 +1,31 @@
+<svg viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect x="4" y="4" width="112" height="112" rx="24" fill="#22201D" stroke="#3A3631" stroke-width="2.5" />
+  <rect x="12" y="12" width="96" height="96" rx="18" fill="#181715" stroke="#2C2925" stroke-width="1.5" />
+
+  <line x1="60" y1="18" x2="60" y2="30" stroke="#3A3631" stroke-width="2" stroke-linecap="round" />
+  <line x1="60" y1="90" x2="60" y2="102" stroke="#3A3631" stroke-width="2" stroke-linecap="round" />
+  <line x1="18" y1="60" x2="30" y2="60" stroke="#3A3631" stroke-width="2" stroke-linecap="round" />
+  <line x1="90" y1="60" x2="102" y2="60" stroke="#3A3631" stroke-width="2" stroke-linecap="round" />
+
+  <g transform="translate(56 62) rotate(-28)">
+    <rect x="-28" y="-23" width="56" height="9" rx="3" fill="#2C2925" stroke="#3A3631" stroke-width="1.5" />
+    <rect x="-28" y="14" width="56" height="9" rx="3" fill="#2C2925" stroke="#3A3631" stroke-width="1.5" />
+    <line x1="-18" y1="-23" x2="-18" y2="-14" stroke="#181715" stroke-width="2" />
+    <line x1="-6" y1="-23" x2="-6" y2="-14" stroke="#181715" stroke-width="2" />
+    <line x1="6" y1="-23" x2="6" y2="-14" stroke="#181715" stroke-width="2" />
+    <line x1="18" y1="-23" x2="18" y2="-14" stroke="#181715" stroke-width="2" />
+    <line x1="-18" y1="14" x2="-18" y2="23" stroke="#181715" stroke-width="2" />
+    <line x1="-6" y1="14" x2="-6" y2="23" stroke="#181715" stroke-width="2" />
+    <line x1="6" y1="14" x2="6" y2="23" stroke="#181715" stroke-width="2" />
+    <line x1="18" y1="14" x2="18" y2="23" stroke="#181715" stroke-width="2" />
+
+    <rect x="-24" y="-16" width="48" height="32" rx="6" fill="#292524" stroke="#575049" stroke-width="2" />
+    <rect x="-18" y="-10" width="32" height="20" rx="3" fill="#1E1C1A" />
+
+    <rect x="6" y="-4" width="34" height="8" rx="2.5" fill="#D97706" stroke="#181715" stroke-width="1.5" />
+    <rect x="35" y="-5" width="7" height="10" rx="2" fill="#F59E0B" stroke="#181715" stroke-width="1.5" />
+
+    <circle cx="-2" cy="0" r="13.5" fill="#D97706" stroke="#181715" stroke-width="2" />
+    <circle cx="-4" cy="0" r="6" fill="#B45309" stroke="#181715" stroke-width="1.5" />
+  </g>
+</svg>

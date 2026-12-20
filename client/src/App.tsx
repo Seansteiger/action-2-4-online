@@ -21,6 +21,7 @@ import { LobbyScreen } from './ui/LobbyScreen';
 import { SettingsModal } from './ui/SettingsModal';
 import { VictoryModal } from './ui/VictoryModal';
 import { useIsPortraitMobile } from './utils/displayMode';
+import { installPwaNativeGuards, usePwa } from './utils/pwa';
 
 export default function App() {
   const [room, setRoom] = useState<RoomState | null>(null);
@@ -46,6 +47,10 @@ export default function App() {
   const roomCodeRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<RoomPhase | undefined>(undefined);
   const isPortraitMobile = useIsPortraitMobile();
+  const pwa = usePwa();
+  const [updateDismissed, setUpdateDismissed] = useState<boolean>(false);
+  const overlayHistoryPushedRef = useRef<boolean>(false);
+  const closingOverlayFromPopstateRef = useRef<boolean>(false);
 
   const clearChatMessages = useCallback(() => {
     for (const timer of chatTimersRef.current.values()) {
@@ -215,6 +220,44 @@ export default function App() {
     inputManager.setMode(activeMode);
   }, [activeMode]);
 
+  useEffect(() => installPwaNativeGuards(), []);
+
+  const hasOverlayOpen = isSettingsOpen || isCustomizingControls;
+  useEffect(() => {
+    if (!pwa.isStandalone) {
+      overlayHistoryPushedRef.current = false;
+      return;
+    }
+    if (hasOverlayOpen && !overlayHistoryPushedRef.current) {
+      overlayHistoryPushedRef.current = true;
+      window.history.pushState({ pwaOverlay: true }, '');
+      return;
+    }
+    if (!hasOverlayOpen && overlayHistoryPushedRef.current) {
+      overlayHistoryPushedRef.current = false;
+      if (closingOverlayFromPopstateRef.current) {
+        closingOverlayFromPopstateRef.current = false;
+        return;
+      }
+      const state = window.history.state as { pwaOverlay?: boolean } | null;
+      if (state?.pwaOverlay) {
+        window.history.back();
+      }
+    }
+  }, [hasOverlayOpen, pwa.isStandalone]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (!overlayHistoryPushedRef.current) return;
+      closingOverlayFromPopstateRef.current = true;
+      overlayHistoryPushedRef.current = false;
+      setIsSettingsOpen(false);
+      setIsCustomizingControls(false);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   useEffect(() => {
     const phase = room?.phase;
     const prevPhase = prevPhaseRef.current;
@@ -345,7 +388,38 @@ export default function App() {
           onClearVoiceError={handleClearVoiceError}
           chatMessages={lobbyChatMessages}
           onSendChat={handleSendChat}
+          canInstallApp={pwa.canInstall}
+          isIosSafari={pwa.isIosSafari}
+          isStandalone={pwa.isStandalone}
+          onInstallApp={pwa.promptInstall}
         />
+
+        {pwa.updateReady && !updateDismissed && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="animate-modal-enter fixed left-1/2 top-[max(0.75rem,env(safe-area-inset-top))] z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-[#3A3631] bg-[#22201D] py-1.5 pl-3.5 pr-2 shadow-[0_8px_24px_rgba(0,0,0,0.45),inset_0_1px_0_0_rgba(255,255,255,0.05)]"
+          >
+            <span className="whitespace-nowrap text-xs font-semibold text-[#F5F5F4]">
+              Update ready
+            </span>
+            <button
+              type="button"
+              onClick={pwa.applyUpdate}
+              className="cursor-pointer rounded-full bg-[#D97706] px-3 py-1 text-xs font-bold text-[#181715] transition-[transform,background-color] duration-150 hover:bg-[#B45309] active:scale-[0.98]"
+            >
+              Update
+            </button>
+            <button
+              type="button"
+              onClick={() => setUpdateDismissed(true)}
+              aria-label="Dismiss update notification"
+              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-sm leading-none text-[#A8A29E] transition-colors duration-150 hover:bg-[#2C2925] hover:text-[#F5F5F4] active:scale-[0.96]"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         <SettingsModal
           open={isSettingsOpen}

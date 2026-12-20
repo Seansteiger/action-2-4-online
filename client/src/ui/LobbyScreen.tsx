@@ -51,6 +51,10 @@ export interface LobbyScreenProps {
   onClearVoiceError?: () => void;
   chatMessages: ChatMessage[];
   onSendChat: (text: string) => void;
+  canInstallApp?: boolean;
+  isIosSafari?: boolean;
+  isStandalone?: boolean;
+  onInstallApp?: () => void;
 }
 
 const NAME_STORAGE_KEY = 'action24_player_name';
@@ -223,6 +227,25 @@ function ControlsIcon({ className }: { className?: string }): JSX.Element {
       <path d="M6 12h4M8 10v4" />
       <circle cx="15.5" cy="11" r="1" fill="currentColor" stroke="none" />
       <circle cx="17.5" cy="13" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function InstallIcon({ className }: { className?: string }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 3v12" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M5 20h14" />
     </svg>
   );
 }
@@ -984,6 +1007,10 @@ export function LobbyScreen({
   onClearVoiceError,
   chatMessages,
   onSendChat,
+  canInstallApp = false,
+  isIosSafari = false,
+  isStandalone = false,
+  onInstallApp,
 }: LobbyScreenProps): JSX.Element {
   const [name, setName] = useState<string>(getInitialName);
   const [selectedColor, setSelectedColor] = useState<string>(getInitialColor);
@@ -995,6 +1022,7 @@ export function LobbyScreen({
   const [joinCode, setJoinCode] = useState<string>(getInitialRoomCode);
   const [copied, setCopied] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [iosInstallOpen, setIosInstallOpen] = useState(false);
   const [chatDraft, setChatDraft] = useState('');
   const chatFeedRef = useRef<HTMLDivElement | null>(null);
 
@@ -1099,9 +1127,25 @@ export function LobbyScreen({
             paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
           }}
         >
-          <header className="mx-auto flex w-full max-w-md items-center justify-between gap-2">
+          <header className="mx-auto flex w-full max-w-md flex-wrap items-center justify-between gap-2">
             <ConnectionStatus connected={connected} pingMs={pingMs} />
             <div className="flex items-center gap-2">
+              {!isStandalone && (canInstallApp || isIosSafari) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (canInstallApp) {
+                      onInstallApp?.();
+                    } else if (isIosSafari) {
+                      setIosInstallOpen((prev) => !prev);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-[10px] border border-[#3A3631] bg-[#22201D] px-3 py-1.5 text-xs font-semibold text-[#F5F5F4] transition-[transform,background-color,border-color] duration-150 hover:border-[#D97706]/60 hover:bg-[#2C2925] active:scale-[0.98] cursor-pointer"
+                >
+                  <InstallIcon className="h-3.5 w-3.5 text-[#D97706]" />
+                  <span>Install</span>
+                </button>
+              )}
               {onOpenCustomizeControls && (
                 <button
                   type="button"
@@ -1224,6 +1268,35 @@ export function LobbyScreen({
             handleTankCustomizationSave(next);
           }}
         />
+
+        {iosInstallOpen && isIosSafari && !isStandalone && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ios-install-title"
+            onClick={() => setIosInstallOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="animate-modal-enter w-full max-w-xs rounded-[20px] border border-[#3A3631] bg-[#22201D] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]"
+            >
+              <h2 id="ios-install-title" className="text-sm font-bold text-[#F5F5F4]">
+                Install Tank Action
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-[#D6D3D1]">
+                In Safari, tap Share then Add to Home Screen
+              </p>
+              <button
+                type="button"
+                onClick={() => setIosInstallOpen(false)}
+                className="mt-3.5 w-full cursor-pointer rounded-[10px] bg-[#D97706] px-4 py-2 text-xs font-bold text-[#181715] transition-[transform,background-color] duration-150 hover:bg-[#B45309] active:scale-[0.98]"
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        )}
       </>
     );
   }
@@ -1326,7 +1399,7 @@ export function LobbyScreen({
               className="inline-flex items-center gap-2 rounded-[10px] border border-[#3A3631] bg-[#22201D] px-3 py-1.5 text-xs font-semibold text-[#A8A29E] transition-[transform,background-color] duration-150 hover:bg-[#2C2925] hover:text-[#F5F5F4] active:scale-[0.98] cursor-pointer"
             >
               <span>Room</span>
-              <span className="font-mono text-sm font-bold tracking-widest text-[#D97706] tabular-nums">
+              <span className="selectable font-mono text-sm font-bold tracking-widest text-[#D97706] tabular-nums">
                 {room.code}
               </span>
               {copied && <span className="text-[11px] text-emerald-400">Copied</span>}
@@ -1434,7 +1507,7 @@ export function LobbyScreen({
                 />
               </div>
               <div className="flex min-w-0 flex-1 flex-col gap-2">
-                <span className="truncate font-mono text-xs text-[#A8A29E]">
+                <span className="selectable truncate font-mono text-xs text-[#A8A29E]">
                   {inviteUrl}
                 </span>
                 <div className="flex items-center gap-2">
